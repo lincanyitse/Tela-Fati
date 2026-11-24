@@ -54,12 +54,24 @@ public class TelaFatiProperties {
     }
 
     public static class Tts {
-        /** 模型文件路径（如 vits-melo-tts-zh_en/model.onnx） */
+        /** 引擎提供方：local（sherpa-onnx，默认）或 edge（云端 Edge TTS） */
+        private String provider = "local";
+        /** 模型文件路径（如 vits-melo-tts-zh_en/model.onnx），provider=local 必填 */
         private String modelPath;
         /** tokens.txt 路径 */
         private String tokensPath;
         /** lexicon.txt 路径（模型无词表时留空） */
         private String lexiconPath = "";
+        /** Edge TTS 音色，如 zh-CN-XiaoxiaoNeural */
+        private String voice = "zh-CN-XiaoxiaoNeural";
+
+        public String getProvider() {
+            return provider;
+        }
+
+        public void setProvider(String provider) {
+            this.provider = provider;
+        }
 
         public String getModelPath() {
             return modelPath;
@@ -83,6 +95,14 @@ public class TelaFatiProperties {
 
         public void setLexiconPath(String lexiconPath) {
             this.lexiconPath = lexiconPath;
+        }
+
+        public String getVoice() {
+            return voice;
+        }
+
+        public void setVoice(String voice) {
+            this.voice = voice;
         }
     }
 }

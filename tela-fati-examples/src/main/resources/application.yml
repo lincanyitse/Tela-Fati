@@ -26,3 +26,10 @@ tela:
       # 需要 <models>/vits-melo-tts-zh_en/(model.onnx|model.int8.onnx) + tokens.txt [+ lexicon.txt]
       pipeline: false
       # output: pipeline-output.wav
+
+      # Edge TTS Demo(云端,无需模型,需可访问 speech.platform.bing.com):置 true 即合成 MP3
+      edge-tts: false
+      # edge:
+      #   text: 你好，我是 Tela Fati。
+      #   voice: zh-CN-XiaoxiaoNeural
+      #   output: edge-output.mp3

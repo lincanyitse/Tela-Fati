@@ -1,14 +1,15 @@
 package io.github.lincanyitse.telafati.starter;
 
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
+import io.github.lincanyitse.telafati.local.EdgeTtsEngine;
 import io.github.lincanyitse.telafati.local.OllamaLlmEngine;
 import io.github.lincanyitse.telafati.local.SherpaTtsEngine;
 import io.github.lincanyitse.telafati.tts.StreamingTtsEngine;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 
@@ -31,12 +32,22 @@ public class TelaFatiAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     @ConditionalOnClass(SherpaTtsEngine.class)
-    @ConditionalOnProperty("tela.fati.tts.model-path")
+    @ConditionalOnExpression(
+            "'${tela.fati.tts.provider:local}'.equals('local')"
+                    + " && !'${tela.fati.tts.model-path:}'.isEmpty()")
     public StreamingTtsEngine telaFatiTtsEngine(TelaFatiProperties properties) {
         return new SherpaTtsEngine(
                 properties.getTts().getModelPath(),
                 properties.getTts().getTokensPath(),
                 properties.getTts().getLexiconPath());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnClass(EdgeTtsEngine.class)
+    @ConditionalOnExpression("'edge'.equals('${tela.fati.tts.provider:}')")
+    public StreamingTtsEngine telaFatiEdgeTtsEngine(TelaFatiProperties properties) {
+        return new EdgeTtsEngine(properties.getTts().getVoice());
     }
 
     @Bean

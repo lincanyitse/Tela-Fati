@@ -82,6 +82,15 @@ java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
   --tela.fati.demo.ollama.model=qwen2.5:7b
 ```
 
+Edge TTS（微软 Edge 朗读云端 TTS，无需模型，需可访问 speech.platform.bing.com）：
+
+```bash
+java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
+  --tela.fati.demo.edge-tts=true `
+  --tela.fati.demo.edge.voice=zh-CN-XiaoxiaoNeural `
+  --tela.fati.demo.edge.output=edge-output.mp3
+```
+
 LLM → 分句 → TTS 的边想边说流水线（TTS 模型：`vits-melo-tts-zh_en`，
 解压到 `<模型目录>/vits-melo-tts-zh_en/`，下载见
 [sherpa-onnx TTS 模型](https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/vits.html)）：
@@ -131,9 +140,11 @@ tela:
       base-url: http://localhost:11434
       model: qwen2.5:7b
     tts:
+      provider: local            # local（sherpa-onnx，需模型）或 edge（云端 Edge TTS）
       model-path: D:/models/vits-melo-tts-zh_en/model.onnx
       tokens-path: D:/models/vits-melo-tts-zh_en/tokens.txt
       lexicon-path: D:/models/vits-melo-tts-zh_en/lexicon.txt
+      # voice: zh-CN-XiaoxiaoNeural   # provider=edge 时生效
 ```
 
 ## 当前进度
@@ -145,6 +156,7 @@ tela:
 - [x] examples：VAD → ASR 闭环 Demo（WAV 输入）
 - [x] tela-fati-local：Ollama 流式 LLM（OpenAI 兼容接口，JDK HttpClient + SSE，零额外 HTTP 依赖）
 - [x] tela-fati-local：sherpa-onnx TTS（Vits 系，离线生成 + 回调分块）
+- [x] tela-fati-local：Edge TTS（微软 Edge 朗读云端 TTS；Sec-MS-GEC v2 令牌逐位对齐 Python 端 edge-tts，WebSocket + SSML，输出 MP3）
 - [x] core：SentenceSplitter 分句器（标点边界 + 超长强制切分）
 - [x] starter：TelaFatiPipeline 编排（LLM 增量 → 分句 → 逐句 TTS，边想边说）
 - [x] examples：LLM 对话 Demo、边想边说 Pipeline Demo（输出 WAV）
