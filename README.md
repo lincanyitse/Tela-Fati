@@ -148,4 +148,4 @@ tela:
 - [x] core：SentenceSplitter 分句器（标点边界 + 超长强制切分）
 - [x] starter：TelaFatiPipeline 编排（LLM 增量 → 分句 → 逐句 TTS，边想边说）
 - [x] examples：LLM 对话 Demo、边想边说 Pipeline Demo（输出 WAV）
-- [ ] Spring Boot 自动装配（`TelaFatiProperties` + 条件装配引擎 Bean）
+- [x] Spring Boot 自动装配（`TelaFatiProperties` + 条件装配引擎 Bean + `TelaFatiPipeline`）

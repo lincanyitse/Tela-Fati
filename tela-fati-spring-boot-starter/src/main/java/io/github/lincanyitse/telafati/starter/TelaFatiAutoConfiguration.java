@@ -5,6 +5,7 @@ import io.github.lincanyitse.telafati.local.OllamaLlmEngine;
 import io.github.lincanyitse.telafati.local.SherpaTtsEngine;
 import io.github.lincanyitse.telafati.tts.StreamingTtsEngine;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -40,6 +41,7 @@ public class TelaFatiAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
+    @ConditionalOnBean({StreamingLlmEngine.class, StreamingTtsEngine.class})
     public TelaFatiPipeline telaFatiPipeline(StreamingLlmEngine llm, StreamingTtsEngine tts) {
         return new TelaFatiPipeline(llm, tts);
     }
