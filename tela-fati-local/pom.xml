@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.lincanyitse</groupId>
+        <artifactId>tela-fati-parent</artifactId>
+        <version>1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>tela-fati-local</artifactId>
+    <name>Tela Fati Local</name>
+    <description>本地推理适配器：sherpa-onnx（VAD/ASR/TTS）/ Ollama（LLM）。</description>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>io.github.lincanyitse</groupId>
+                <artifactId>tela-fati-bom</artifactId>
+                <version>${project.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+        <dependency>
+            <groupId>io.github.lincanyitse</groupId>
+            <artifactId>tela-fati-core</artifactId>
+        </dependency>
+        <!-- sherpa-onnx / Ollama 客户端依赖待选定具体组件后加入 BOM 统一管理 -->
+    </dependencies>
+</project>
