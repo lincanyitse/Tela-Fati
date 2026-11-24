@@ -2,6 +2,7 @@ package io.github.lincanyitse.telafati.asr;
 
 import io.github.lincanyitse.telafati.audio.SpeechSegment;
 import io.github.lincanyitse.telafati.event.TelaFatiEvent;
+import io.github.lincanyitse.telafati.event.TextEvent;
 import io.github.lincanyitse.telafati.event.TranscriptEvent;
 import io.github.lincanyitse.telafati.reactive.FlowCollectors;
 import io.github.lincanyitse.telafati.reactive.FlowPublishers;
@@ -27,10 +28,10 @@ public interface StreamingAsrEngine extends AsrEngine {
         List<TelaFatiEvent> events = FlowCollectors.collectList(
                 transcribe(FlowPublishers.fromIterable(List.of(segment))));
         return events.stream()
-                .filter(TranscriptEvent.class::isInstance)
-                .map(TranscriptEvent.class::cast)
-                .filter(e -> !e.isPartial())
-                .map(TranscriptEvent::text)
+                .filter(TextEvent.class::isInstance)
+                .map(TextEvent.class::cast)
+                .filter(e -> !(e instanceof TranscriptEvent transcript) || !transcript.isPartial())
+                .map(TextEvent::text)
                 .collect(Collectors.joining());
     }
 }

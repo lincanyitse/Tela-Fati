@@ -40,12 +40,21 @@
             <artifactId>tela-fati-asr</artifactId>
         </dependency>
         <dependency>
+            <groupId>io.github.lincanyitse</groupId>
+            <artifactId>tela-fati-llm</artifactId>
+        </dependency>
+        <dependency>
             <groupId>com.k2fsa.sherpa.onnx</groupId>
             <artifactId>sherpa-onnx-jvm</artifactId>
         </dependency>
         <dependency>
             <groupId>com.k2fsa.sherpa.onnx</groupId>
             <artifactId>sherpa-onnx-native-lib-win-x64</artifactId>
+        </dependency>
+        <!-- JSON 解析，版本由 BOM 内 spring-boot-dependencies 统一管理 -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
         </dependency>
     </dependencies>
 </project>

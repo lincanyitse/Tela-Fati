@@ -1,7 +1,7 @@
 package io.github.lincanyitse.telafati.llm;
 
 import io.github.lincanyitse.telafati.event.TelaFatiEvent;
-import io.github.lincanyitse.telafati.event.TranscriptEvent;
+import io.github.lincanyitse.telafati.event.TextEvent;
 import io.github.lincanyitse.telafati.reactive.FlowCollectors;
 
 import java.util.Map;
@@ -22,9 +22,9 @@ public interface StreamingLlmEngine extends LlmEngine {
     @Override
     default String chat(String prompt, Map<String, Object> options) {
         return FlowCollectors.collectList(chatStream(prompt, options)).stream()
-                .filter(TranscriptEvent.class::isInstance)
-                .map(TranscriptEvent.class::cast)
-                .map(TranscriptEvent::text)
+                .filter(TextEvent.class::isInstance)
+                .map(TextEvent.class::cast)
+                .map(TextEvent::text)
                 .collect(Collectors.joining());
     }
 }

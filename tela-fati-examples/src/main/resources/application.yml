@@ -14,3 +14,10 @@ tela:
       vad-asr: false
       # models: D:/models/tela-fati
       # wav: D:/recordings/test.wav
+
+      # Ollama 流式对话 Demo：置 true 启动即对话
+      llm: false
+      # ollama:
+      #   base-url: http://localhost:11434
+      #   model: qwen2.5:7b
+      # prompt: 用一句话向一位 Java 开发者介绍 Tela Fati
