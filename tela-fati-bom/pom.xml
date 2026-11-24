@@ -17,7 +17,7 @@
 
     <dependencyManagement>
         <dependencies>
-            <!-- Spring Boot 依赖版本 -->
+            <!-- Spring Boot 依赖版本（含其间接导入的 junit-bom 等测试依赖管理） -->
             <dependency>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-dependencies</artifactId>

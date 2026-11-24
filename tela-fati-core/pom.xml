@@ -14,7 +14,24 @@
     <name>Tela Fati Core</name>
     <description>最基础的接口、事件模型，不依赖 Spring。</description>
 
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>io.github.lincanyitse</groupId>
+                <artifactId>tela-fati-bom</artifactId>
+                <version>${project.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
     <dependencies>
-        <!-- 无第三方依赖，保持纯净 -->
+        <!-- 无第三方依赖，保持纯净；JUnit 版本由 BOM 统一管理 -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 </project>
