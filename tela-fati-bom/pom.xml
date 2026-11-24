@@ -62,6 +62,18 @@
                 <artifactId>tela-fati-spring-boot-starter</artifactId>
                 <version>${project.version}</version>
             </dependency>
+
+            <!-- sherpa-onnx 官方 Java API（GitHub release 资产，经 scripts/install-sherpa-onnx.ps1 安装到本地仓库） -->
+            <dependency>
+                <groupId>com.k2fsa.sherpa.onnx</groupId>
+                <artifactId>sherpa-onnx-jvm</artifactId>
+                <version>${sherpa-onnx.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.k2fsa.sherpa.onnx</groupId>
+                <artifactId>sherpa-onnx-native-lib-win-x64</artifactId>
+                <version>${sherpa-onnx.version}</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 </project>

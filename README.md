@@ -42,6 +42,36 @@ tela-fati
 mvn clean install
 ```
 
+## 运行 VAD → ASR 闭环 Demo
+
+sherpa-onnx 官方不在 Maven Central 发布，需先把 release 资产装进本地仓库：
+
+```powershell
+# 下载并安装 sherpa-onnx-jvm + win-x64 native（其他平台用 -Platform linux-x64 等）
+powershell -ExecutionPolicy Bypass -File scripts/install-sherpa-onnx.ps1
+```
+
+下载模型（[sherpa-onnx Releases](https://github.com/k2-fsa/sherpa-onnx/releases)），按如下目录结构放置：
+
+```
+<models>/
+  silero_vad.onnx            # VAD 模型
+  sense-voice/
+    model.onnx               # 或 model.int8.onnx
+    tokens.txt
+```
+
+运行（fat jar 内含 onnxruntime 原生库，体积较大）：
+
+```bash
+java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
+  --tela.fati.demo.vad-asr=true `
+  --tela.fati.demo.models=<模型目录> `
+  --tela.fati.demo.wav=<16kHz 单声道 16bit WAV>
+```
+
+控制台将打印 VAD 切分出的每段语音的起止时间与识别文本。
+
 ## 在你的项目中使用
 
 先 import BOM（统一管理 Tela Fati 各模块与 Spring Boot 依赖版本）：
@@ -72,7 +102,10 @@ Spring Boot 应用再引入 starter（版本由 BOM 管理）：
 ## 当前进度
 
 - [x] 多模块 Maven 骨架（parent 聚合 + bom + 8 个模块）
-- [x] core：事件模型与引擎 SPI
-- [ ] VAD / ASR / LLM / TTS 各能力 SPI 定义
-- [ ] sherpa-onnx / Ollama 本地适配实现
-- [ ] Spring Boot 自动装配与配置属性
+- [x] core：事件模型、引擎 SPI（`TelaEngine`）、`SpeechSegment`、`Flow.Publisher` 工具
+- [x] VAD / ASR / LLM / TTS 流式与非流式双接口（`XxxEngine` / `StreamingXxxEngine`）
+- [x] tela-fati-local：sherpa-onnx VAD（流式）与 ASR（SenseVoice，非流式）适配
+- [x] examples：VAD → ASR 闭环 Demo（WAV 输入）
+- [ ] Ollama 本地 LLM 适配（JDK HttpClient + SSE，零新增依赖）
+- [ ] sherpa-onnx TTS 适配
+- [ ] Spring Boot 自动装配（`TelaFatiProperties` + `TelaFatiPipeline`）

@@ -31,6 +31,21 @@
             <groupId>io.github.lincanyitse</groupId>
             <artifactId>tela-fati-core</artifactId>
         </dependency>
-        <!-- sherpa-onnx / Ollama 客户端依赖待选定具体组件后加入 BOM 统一管理 -->
+        <dependency>
+            <groupId>io.github.lincanyitse</groupId>
+            <artifactId>tela-fati-vad</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.lincanyitse</groupId>
+            <artifactId>tela-fati-asr</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.k2fsa.sherpa.onnx</groupId>
+            <artifactId>sherpa-onnx-jvm</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.k2fsa.sherpa.onnx</groupId>
+            <artifactId>sherpa-onnx-native-lib-win-x64</artifactId>
+        </dependency>
     </dependencies>
 </project>

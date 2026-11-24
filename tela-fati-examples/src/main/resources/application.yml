@@ -1,0 +1,16 @@
+# Tela Fati 示例配置
+#
+# VAD → ASR 闭环 Demo：置 true 并配置模型目录与 WAV 后，启动即运行一次识别
+# 模型目录结构：
+#   <models>/
+#     silero_vad.onnx            (VAD 模型)
+#     sense-voice/
+#       model.onnx               (或 model.int8.onnx)
+#       tokens.txt
+# 模型下载：https://github.com/k2-fsa/sherpa-onnx/releases
+tela:
+  fati:
+    demo:
+      vad-asr: false
+      # models: D:/models/tela-fati
+      # wav: D:/recordings/test.wav
