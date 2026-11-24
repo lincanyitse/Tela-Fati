@@ -72,6 +72,28 @@ java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
 
 控制台将打印 VAD 切分出的每段语音的起止时间与识别文本。
 
+## 运行 LLM / 边想边说 Demo
+
+Ollama（OpenAI 兼容接口）流式对话：
+
+```bash
+java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
+  --tela.fati.demo.llm=true `
+  --tela.fati.demo.ollama.model=qwen2.5:7b
+```
+
+LLM → 分句 → TTS 的边想边说流水线（TTS 模型：`vits-melo-tts-zh_en`，
+解压到 `<模型目录>/vits-melo-tts-zh_en/`，下载见
+[sherpa-onnx TTS 模型](https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/vits.html)）：
+
+```bash
+java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
+  --tela.fati.demo.pipeline=true `
+  --tela.fati.demo.models=<模型目录> `
+  --tela.fati.demo.ollama.model=qwen2.5:7b `
+  --tela.fati.demo.output=pipeline-output.wav
+```
+
 ## 在你的项目中使用
 
 先 import BOM（统一管理 Tela Fati 各模块与 Spring Boot 依赖版本）：
@@ -99,6 +121,21 @@ Spring Boot 应用再引入 starter（版本由 BOM 管理）：
 </dependency>
 ```
 
+starter 会自动装配 `StreamingLlmEngine`（Ollama）、`StreamingTtsEngine`（sherpa-onnx，需配置模型路径）
+并编排为 `TelaFatiPipeline`；未引入 `tela-fati-local` 时自动跳过引擎装配。配置示例：
+
+```yaml
+tela:
+  fati:
+    ollama:
+      base-url: http://localhost:11434
+      model: qwen2.5:7b
+    tts:
+      model-path: D:/models/vits-melo-tts-zh_en/model.onnx
+      tokens-path: D:/models/vits-melo-tts-zh_en/tokens.txt
+      lexicon-path: D:/models/vits-melo-tts-zh_en/lexicon.txt
+```
+
 ## 当前进度
 
 - [x] 多模块 Maven 骨架（parent 聚合 + bom + 8 个模块）
@@ -106,6 +143,9 @@ Spring Boot 应用再引入 starter（版本由 BOM 管理）：
 - [x] VAD / ASR / LLM / TTS 流式与非流式双接口（`XxxEngine` / `StreamingXxxEngine`）
 - [x] tela-fati-local：sherpa-onnx VAD（流式）与 ASR（SenseVoice，非流式）适配
 - [x] examples：VAD → ASR 闭环 Demo（WAV 输入）
-- [ ] Ollama 本地 LLM 适配（JDK HttpClient + SSE，零新增依赖）
-- [ ] sherpa-onnx TTS 适配
-- [ ] Spring Boot 自动装配（`TelaFatiProperties` + `TelaFatiPipeline`）
+- [x] tela-fati-local：Ollama 流式 LLM（OpenAI 兼容接口，JDK HttpClient + SSE，零额外 HTTP 依赖）
+- [x] tela-fati-local：sherpa-onnx TTS（Vits 系，离线生成 + 回调分块）
+- [x] core：SentenceSplitter 分句器（标点边界 + 超长强制切分）
+- [x] starter：TelaFatiPipeline 编排（LLM 增量 → 分句 → 逐句 TTS，边想边说）
+- [x] examples：LLM 对话 Demo、边想边说 Pipeline Demo（输出 WAV）
+- [ ] Spring Boot 自动装配（`TelaFatiProperties` + 条件装配引擎 Bean）

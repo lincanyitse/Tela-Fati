@@ -44,6 +44,10 @@
             <artifactId>tela-fati-llm</artifactId>
         </dependency>
         <dependency>
+            <groupId>io.github.lincanyitse</groupId>
+            <artifactId>tela-fati-tts</artifactId>
+        </dependency>
+        <dependency>
             <groupId>com.k2fsa.sherpa.onnx</groupId>
             <artifactId>sherpa-onnx-jvm</artifactId>
         </dependency>

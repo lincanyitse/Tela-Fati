@@ -21,3 +21,8 @@ tela:
       #   base-url: http://localhost:11434
       #   model: qwen2.5:7b
       # prompt: 用一句话向一位 Java 开发者介绍 Tela Fati
+
+      # 边想边说 Pipeline Demo：LLM → 分句 → TTS → WAV
+      # 需要 <models>/vits-melo-tts-zh_en/(model.onnx|model.int8.onnx) + tokens.txt [+ lexicon.txt]
+      pipeline: false
+      # output: pipeline-output.wav
