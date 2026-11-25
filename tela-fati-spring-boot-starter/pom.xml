@@ -33,6 +33,14 @@
         </dependency>
         <dependency>
             <groupId>io.github.lincanyitse</groupId>
+            <artifactId>tela-fati-vad</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.lincanyitse</groupId>
+            <artifactId>tela-fati-asr</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.lincanyitse</groupId>
             <artifactId>tela-fati-llm</artifactId>
         </dependency>
         <dependency>
