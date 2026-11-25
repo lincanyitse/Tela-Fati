@@ -2,66 +2,79 @@
 
 可组合的 VAD / ASR / LLM / TTS 工具集（Java），provider 无关，二次开发友好。
 
+- **双接口 SPI**：每个能力都有非流式（`XxxEngine`）与流式（`StreamingXxxEngine`）接口，流式以 default 方法桥接非流式调用——离线引擎（如 SenseVoice）无需伪造流式，流式引擎自动获得阻塞调用
+- **零侵入编排**：`TelaFatiPipeline` 把 LLM 流式输出实时分句、逐句送 TTS 合成（边想边说），句级串行天然形成反压
+- **零额外 HTTP 依赖**：Ollama（SSE）与 Edge TTS（WebSocket）均基于 JDK 11+ `HttpClient` 实现
+
+## 引擎矩阵
+
+| 能力 | 接口 | 实现 | 说明 |
+| --- | --- | --- | --- |
+| VAD | `StreamingVadEngine` | `SherpaVadEngine`（local） | silero，流式切分语音段 |
+| ASR | `AsrEngine` | `SherpaAsrEngine`（local） | SenseVoiceSmall，离线整段识别 |
+| LLM | `StreamingLlmEngine` | `OllamaLlmEngine`（local） | Ollama `/v1/chat/completions`，SSE 流式 |
+| TTS | `StreamingTtsEngine` | `SherpaTtsEngine`（local） / `EdgeTtsEngine`（云端） | vits 系离线合成（PCM16）/ Edge 朗读（MP3） |
+
 ## 项目结构
 
 ```
 tela-fati
 ├── pom.xml                            # tela-fati-parent：只做聚合与插件版本管理
 ├── tela-fati-bom                      # 纯 BOM：只做依赖版本管理，无代码
-├── tela-fati-core                     # 最基础的接口、事件模型，不依赖 Spring
+├── tela-fati-core                     # 事件模型、引擎 SPI、Flow 工具、分句器，不依赖 Spring
 ├── tela-fati-vad                      # 语音活动检测（VAD）能力抽象
 ├── tela-fati-asr                      # 自动语音识别（ASR）能力抽象
 ├── tela-fati-llm                      # 大语言模型（LLM）能力抽象
 ├── tela-fati-tts                      # 语音合成（TTS）能力抽象
-├── tela-fati-local                    # 本地推理适配器：sherpa-onnx / Ollama
-├── tela-fati-spring-boot-starter      # Spring Boot 自动装配，引入 Spring 依赖
-└── tela-fati-examples                 # 可运行的 Demo，依赖 starter
+├── tela-fati-local                    # 引擎实现：sherpa-onnx ×3 / Ollama / Edge TTS
+├── tela-fati-spring-boot-starter      # 自动装配 + TelaFatiPipeline 编排
+└── tela-fati-examples                 # 可运行 Demo ×4，依赖 starter
 ```
-
-## 模块职责
-
-| 模块 | 职责 |
-| --- | --- |
-| `tela-fati-parent` | 聚合全部模块；插件版本管理（compiler / jar / spring-boot-maven-plugin） |
-| `tela-fati-bom` | 统一管理系统内全部模块及 Spring Boot 的依赖版本 |
-| `tela-fati-core` | 事件模型（`TelaFatiEvent` / `EventType`）与引擎 SPI（`TelaEngine`），零第三方依赖 |
-| `tela-fati-vad` / `tela-fati-asr` / `tela-fati-llm` / `tela-fati-tts` | 各能力模块的抽象接口，依赖 core |
-| `tela-fati-local` | sherpa-onnx（VAD/ASR/TTS）、Ollama（LLM）本地推理适配实现 |
-| `tela-fati-spring-boot-starter` | 自动装配各引擎，让 Spring Boot 用户零配置接入 |
-| `tela-fati-examples` | 可运行 Demo，演示 starter 接入方式 |
 
 ## 技术栈
 
 - Java 17
-- Maven 多模块
-- Spring Boot 4.1.3（仅 `tela-fati-spring-boot-starter` 与 `tela-fati-examples` 引入 Spring）
+- Maven 多模块（parent 聚合 + BOM 版本管理）
+- Spring Boot 4.1.3（仅 starter 与 examples 引入 Spring）
+- sherpa-onnx 2.0.3（经脚本安装，见下文）
 
-## 构建
+## 快速开始
+
+### 1. 构建
 
 ```bash
 mvn clean install
 ```
 
-## 运行 VAD → ASR 闭环 Demo
+### 2. 零依赖体验：Edge TTS（无需任何模型，需可访问 speech.platform.bing.com）
 
-sherpa-onnx 官方不在 Maven Central 发布，需先把 release 资产装进本地仓库：
+```bash
+java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
+  --tela.fati.demo.edge-tts=true `
+  --tela.fati.demo.edge.output=edge-output.mp3
+```
+
+中文合成约 9 秒音频仅需几秒；音色用 `--tela.fati.demo.edge.voice=zh-CN-YunxiNeural` 切换。
+
+### 3. 本地模型 Demo：VAD → ASR 闭环
+
+sherpa-onnx 官方不在 Maven Central，先把 release 资产装进本地仓库：
 
 ```powershell
-# 下载并安装 sherpa-onnx-jvm + win-x64 native（其他平台用 -Platform linux-x64 等）
+# 默认 win-x64；其他平台：-Platform linux-x64 / osx-aarch64 等
 powershell -ExecutionPolicy Bypass -File scripts/install-sherpa-onnx.ps1
 ```
 
-下载模型（[sherpa-onnx Releases](https://github.com/k2-fsa/sherpa-onnx/releases)），按如下目录结构放置：
+下载模型（[sherpa-onnx Releases](https://github.com/k2-fsa/sherpa-onnx/releases) 或
+[snakers4/silero-vad](https://github.com/snakers4/silero-vad)），按如下目录放置：
 
 ```
 <models>/
-  silero_vad.onnx            # VAD 模型
+  silero_vad.onnx              # VAD 模型
   sense-voice/
-    model.onnx               # 或 model.int8.onnx
+    model.onnx                 # 或 model.int8.onnx（注意：勿用 LFS 指针文件）
     tokens.txt
 ```
-
-运行（fat jar 内含 onnxruntime 原生库，体积较大）：
 
 ```bash
 java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
@@ -70,11 +83,11 @@ java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
   --tela.fati.demo.wav=<16kHz 单声道 16bit WAV>
 ```
 
-控制台将打印 VAD 切分出的每段语音的起止时间与识别文本。
+控制台打印 VAD 切分出的每段语音的起止时间与识别文本。
 
-## 运行 LLM / 边想边说 Demo
+### 4. 边想边说：LLM → 分句 → TTS
 
-Ollama（OpenAI 兼容接口）流式对话：
+Ollama 流式对话（需本机运行 Ollama 且已 `ollama pull` 模型）：
 
 ```bash
 java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
@@ -82,18 +95,9 @@ java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
   --tela.fati.demo.ollama.model=qwen2.5:7b
 ```
 
-Edge TTS（微软 Edge 朗读云端 TTS，无需模型，需可访问 speech.platform.bing.com）：
-
-```bash
-java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
-  --tela.fati.demo.edge-tts=true `
-  --tela.fati.demo.edge.voice=zh-CN-XiaoxiaoNeural `
-  --tela.fati.demo.edge.output=edge-output.mp3
-```
-
-LLM → 分句 → TTS 的边想边说流水线（TTS 模型：`vits-melo-tts-zh_en`，
-解压到 `<模型目录>/vits-melo-tts-zh_en/`，下载见
-[sherpa-onnx TTS 模型](https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/vits.html)）：
+完整流水线（TTS 用 sherpa 需下载
+[vits-melo-tts-zh_en](https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/vits.html)
+解压到 `<模型目录>/vits-melo-tts-zh_en/`）：
 
 ```bash
 java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
@@ -103,9 +107,11 @@ java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
   --tela.fati.demo.output=pipeline-output.wav
 ```
 
+句子在 LLM 流上实时切出，切出即合成：第一句的 TTS 早于 LLM 全部输出完成。
+
 ## 在你的项目中使用
 
-先 import BOM（统一管理 Tela Fati 各模块与 Spring Boot 依赖版本）：
+import BOM（统一管理全部模块与 Spring Boot 依赖版本）：
 
 ```xml
 <dependencyManagement>
@@ -121,7 +127,7 @@ java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
 </dependencyManagement>
 ```
 
-Spring Boot 应用再引入 starter（版本由 BOM 管理）：
+Spring Boot 应用引入 starter：
 
 ```xml
 <dependency>
@@ -130,34 +136,88 @@ Spring Boot 应用再引入 starter（版本由 BOM 管理）：
 </dependency>
 ```
 
-starter 会自动装配 `StreamingLlmEngine`（Ollama）、`StreamingTtsEngine`（sherpa-onnx，需配置模型路径）
-并编排为 `TelaFatiPipeline`；未引入 `tela-fati-local` 时自动跳过引擎装配。配置示例：
+starter 自动装配 `StreamingLlmEngine`、`StreamingTtsEngine` 并编排为 `TelaFatiPipeline`
+（均为 `@ConditionalOnMissingBean`，可自行覆盖；未引入 `tela-fati-local` 时自动跳过）：
 
 ```yaml
 tela:
   fati:
     ollama:
-      base-url: http://localhost:11434
-      model: qwen2.5:7b
+      base-url: http://localhost:11434   # Ollama 服务地址
+      model: qwen2.5:7b                  # 模型名
     tts:
-      provider: local            # local（sherpa-onnx，需模型）或 edge（云端 Edge TTS）
+      provider: local                    # local（sherpa-onnx，需模型）或 edge（云端 Edge TTS）
       model-path: D:/models/vits-melo-tts-zh_en/model.onnx
       tokens-path: D:/models/vits-melo-tts-zh_en/tokens.txt
       lexicon-path: D:/models/vits-melo-tts-zh_en/lexicon.txt
-      # voice: zh-CN-XiaoxiaoNeural   # provider=edge 时生效
+      # voice: zh-CN-XiaoxiaoNeural      # provider=edge 时生效
 ```
 
-## 当前进度
+直接注入使用：
 
-- [x] 多模块 Maven 骨架（parent 聚合 + bom + 8 个模块）
-- [x] core：事件模型、引擎 SPI（`TelaEngine`）、`SpeechSegment`、`Flow.Publisher` 工具
-- [x] VAD / ASR / LLM / TTS 流式与非流式双接口（`XxxEngine` / `StreamingXxxEngine`）
-- [x] tela-fati-local：sherpa-onnx VAD（流式）与 ASR（SenseVoice，非流式）适配
-- [x] examples：VAD → ASR 闭环 Demo（WAV 输入）
-- [x] tela-fati-local：Ollama 流式 LLM（OpenAI 兼容接口，JDK HttpClient + SSE，零额外 HTTP 依赖）
-- [x] tela-fati-local：sherpa-onnx TTS（Vits 系，离线生成 + 回调分块）
-- [x] tela-fati-local：Edge TTS（微软 Edge 朗读云端 TTS；Sec-MS-GEC v2 令牌逐位对齐 Python 端 edge-tts，WebSocket + SSML，输出 MP3）
-- [x] core：SentenceSplitter 分句器（标点边界 + 超长强制切分）
-- [x] starter：TelaFatiPipeline 编排（LLM 增量 → 分句 → 逐句 TTS，边想边说）
-- [x] examples：LLM 对话 Demo、边想边说 Pipeline Demo（输出 WAV）
-- [x] Spring Boot 自动装配（`TelaFatiProperties` + 条件装配引擎 Bean + `TelaFatiPipeline`）
+```java
+@Autowired
+TelaFatiPipeline pipeline;
+
+List<byte[]> audio = FlowCollectors.collectList(pipeline.speak("用一句话介绍你自己"));
+```
+
+### Demo 参数速查
+
+| 属性 | 默认 | 说明 |
+| --- | --- | --- |
+| `tela.fati.demo.vad-asr` | `false` | 开启 VAD→ASR 闭环 Demo |
+| `tela.fati.demo.llm` | `false` | 开启 Ollama 流式对话 Demo |
+| `tela.fati.demo.pipeline` | `false` | 开启边想边说流水线 Demo |
+| `tela.fati.demo.edge-tts` | `false` | 开启 Edge TTS Demo |
+| `tela.fati.demo.models` | — | 模型根目录（三个本地模型 Demo 共用） |
+| `tela.fati.demo.wav` | — | VAD→ASR 输入录音（16kHz 单声道 16bit WAV） |
+| `tela.fati.demo.ollama.base-url` | `http://localhost:11434` | Ollama 地址 |
+| `tela.fati.demo.ollama.model` | `qwen2.5:7b` | Ollama 模型 |
+| `tela.fati.demo.prompt` | 内置中文多句 | llm / pipeline Demo 的提问 |
+| `tela.fati.demo.output` | `pipeline-output.wav` | pipeline 输出 WAV 路径 |
+| `tela.fati.demo.edge.text` / `.voice` / `.output` | 见 `application.yml` | Edge TTS 参数 |
+
+## 二次开发
+
+**实现自定义引擎**：实现对应能力的接口即可，例如接入自家 TTS：
+
+```java
+public final class MyTtsEngine implements StreamingTtsEngine {
+    @Override
+    public Flow.Publisher<byte[]> synthesizeStream(String text, Map<String, Object> options) {
+        // 返回音频块流（PCM16 或你的格式，自行与消费方约定）
+    }
+    @Override
+    public byte[] synthesize(String text, Map<String, Object> options) {
+        // 非流式；留空可用 default 桥接（收集流）
+    }
+    // name() / isRunning() / close()
+}
+```
+
+声明为 Bean 即自动接入 Pipeline（`@ConditionalOnMissingBean` 让位于你的实现）。
+
+**事件与流约定**：
+
+- 事件基类 `TelaFatiEvent`（`EventType` + 时间戳）；文本类事件实现 `TextEvent`（`TranscriptEvent`、`LlmDeltaEvent`）
+- 流式接口基于 JDK `Flow.Publisher`，core 提供 `FlowPublishers.fromIterable` 与 `FlowCollectors.collectList` 两个零依赖工具
+- 当前实现的背压约定为无界请求转发（订阅即 `request(Long.MAX_VALUE)`），精细背压留待 Pipeline 演进
+
+**已知限制**：
+
+- sherpa-onnx 的 native jar 按平台分发（当前 BOM 管理 win-x64），fat jar 体积较大
+- `model.int8.onnx` 若来自 GitHub 发布包，注意可能是 LFS 指针文件（约 133 字节），请改用完整 `model.onnx`
+- Edge TTS 走微软云端，长文本受服务侧速率限制；生产使用请遵守微软服务条款
+
+## 路线图
+
+- [x] 多模块骨架、core（事件/SPI/Flow 工具/分句器）
+- [x] 四能力流式 + 非流式双接口
+- [x] sherpa-onnx VAD（流式）/ ASR（SenseVoice）/ TTS（vits）适配
+- [x] Ollama 流式 LLM、Edge TTS（云端）
+- [x] `TelaFatiPipeline` 边想边说编排 + Spring Boot 自动装配
+- [ ] 语音输入侧接入 Pipeline（麦克风采集 + VAD/ASR 驱动对话）
+- [ ] 流式 ASR（online/streaming 模型，逐字 partial 输出）
+- [ ] VAD / ASR 的自动装配与配置属性
+- [ ] 更多 provider（云端 ASR / 其他 LLM 服务）与发布 Maven Central
