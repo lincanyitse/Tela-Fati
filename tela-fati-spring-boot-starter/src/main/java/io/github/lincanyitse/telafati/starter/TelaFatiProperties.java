@@ -14,6 +14,12 @@ public class TelaFatiProperties {
     /** sherpa-onnx TTS 模型配置 */
     private Tts tts = new Tts();
 
+    /** silero VAD 模型配置 */
+    private Vad vad = new Vad();
+
+    /** ASR 模型配置 */
+    private Asr asr = new Asr();
+
     public Ollama getOllama() {
         return ollama;
     }
@@ -28,6 +34,22 @@ public class TelaFatiProperties {
 
     public void setTts(Tts tts) {
         this.tts = tts;
+    }
+
+    public Vad getVad() {
+        return vad;
+    }
+
+    public void setVad(Vad vad) {
+        this.vad = vad;
+    }
+
+    public Asr getAsr() {
+        return asr;
+    }
+
+    public void setAsr(Asr asr) {
+        this.asr = asr;
     }
 
     public static class Ollama {
@@ -103,6 +125,42 @@ public class TelaFatiProperties {
 
         public void setVoice(String voice) {
             this.voice = voice;
+        }
+    }
+
+    public static class Vad {
+        /** silero_vad.onnx 路径，配置即启用 */
+        private String modelPath;
+
+        public String getModelPath() {
+            return modelPath;
+        }
+
+        public void setModelPath(String modelPath) {
+            this.modelPath = modelPath;
+        }
+    }
+
+    public static class Asr {
+        /** 引擎：streaming（流式 zipformer，默认）或 offline（SenseVoice） */
+        private String provider = "streaming";
+        /** 模型目录：streaming 含 encoder/decoder/joiner+tokens；offline 为 sense-voice 结构 */
+        private String modelDir;
+
+        public String getProvider() {
+            return provider;
+        }
+
+        public void setProvider(String provider) {
+            this.provider = provider;
+        }
+
+        public String getModelDir() {
+            return modelDir;
+        }
+
+        public void setModelDir(String modelDir) {
+            this.modelDir = modelDir;
         }
     }
 }

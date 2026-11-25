@@ -11,9 +11,10 @@
 | 能力 | 接口 | 实现 | 说明 |
 | --- | --- | --- | --- |
 | VAD | `StreamingVadEngine` | `SherpaVadEngine`（local） | silero，流式切分语音段 |
-| ASR | `AsrEngine` | `SherpaAsrEngine`（local） | SenseVoiceSmall，离线整段识别 |
+| ASR | `AsrEngine` / `StreamingAsrEngine` | `SherpaStreamingAsrEngine`（local）/ `SherpaAsrEngine`（local） | 流式 zipformer（段内 partial 渐进）/ SenseVoice 离线整段 |
 | LLM | `StreamingLlmEngine` | `OllamaLlmEngine`（local） | Ollama `/v1/chat/completions`，SSE 流式 |
 | TTS | `StreamingTtsEngine` | `SherpaTtsEngine`（local） / `EdgeTtsEngine`（云端） | vits 系离线合成（PCM16）/ Edge 朗读（MP3） |
+| 音频 IO | — | `MicrophoneInput` / `SpeakerOutput`（core） | JDK javax.sound：麦克风帧流 / PCM16 播放 |
 
 ## 项目结构
 
@@ -109,6 +110,41 @@ java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
 
 句子在 LLM 流上实时切出，切出即合成：第一句的 TTS 早于 LLM 全部输出完成。
 
+### 5. 语音对话：说 → 听 → 答 → 播报
+
+模型目录（VAD + 流式 ASR + TTS 齐备）：
+
+```
+<models>/
+  silero_vad.onnx
+  streaming-zipformer-zh-14M/        # 流式 ASR:encoder/decoder/joiner + tokens.txt
+  vits-melo-tts-zh_en/
+```
+
+文件代替麦克风（无头环境可用，回答写 WAV 不播放）：
+
+```bash
+java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
+  --tela.fati.demo.voice-chat=true `
+  --tela.fati.demo.models=<模型目录> `
+  --tela.fati.demo.voice.input=wav `
+  --tela.fati.demo.voice.wav=<16kHz 中文录音> `
+  --tela.fati.demo.voice.play=false `
+  --tela.fati.demo.ollama.model=qwen2.5:7b
+```
+
+真机对话（麦克风 + 扬声器，说“再见”结束）：
+
+```bash
+java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
+  --tela.fati.demo.voice-chat=true `
+  --tela.fati.demo.models=<模型目录> `
+  --tela.fati.demo.voice.input=mic `
+  --tela.fati.demo.ollama.model=qwen2.5:7b
+```
+
+TTS 换云端 Edge TTS（无需 vits 模型）：加 `--tela.fati.demo.voice.tts=edge`（MP3 经内置解码播放）。
+
 ## 在你的项目中使用
 
 import BOM（统一管理全部模块与 Spring Boot 依赖版本）：
@@ -151,15 +187,25 @@ tela:
       tokens-path: D:/models/vits-melo-tts-zh_en/tokens.txt
       lexicon-path: D:/models/vits-melo-tts-zh_en/lexicon.txt
       # voice: zh-CN-XiaoxiaoNeural      # provider=edge 时生效
+    vad:
+      model-path: D:/models/silero_vad.onnx   # 配置即装配 VAD
+    asr:
+      provider: streaming                # streaming（流式 zipformer）或 offline（SenseVoice）
+      model-dir: D:/models/streaming-zipformer-zh-14M
 ```
 
-直接注入使用：
+starter 装配 `StreamingVadEngine`、`AsrEngine`、`StreamingLlmEngine`、`StreamingTtsEngine`
+与两个编排 Bean：`TelaFatiPipeline`（文本进、音频出）和 `VoicePipeline`（帧流进、音频出，
+四引擎齐备时装配；均为 `@ConditionalOnMissingBean`，未引入 `tela-fati-local` 时自动跳过）。
+注入 `VoicePipeline` 即可构建自己的语音助手界面：
 
 ```java
 @Autowired
-TelaFatiPipeline pipeline;
+VoicePipeline voice;
 
-List<byte[]> audio = FlowCollectors.collectList(pipeline.speak("用一句话介绍你自己"));
+// 麦克风帧流 → 回答音频流；onUserText 回调拿到识别文本
+List<byte[]> answer = FlowCollectors.collectList(
+    voice.listenAndRespond(micFrames, text -> log.info("用户说：{}", text)));
 ```
 
 ### Demo 参数速查
@@ -212,12 +258,12 @@ public final class MyTtsEngine implements StreamingTtsEngine {
 
 ## 路线图
 
-- [x] 多模块骨架、core（事件/SPI/Flow 工具/分句器）
+- [x] 多模块骨架、core（事件/SPI/Flow 工具/分句器/音频 IO）
 - [x] 四能力流式 + 非流式双接口
-- [x] sherpa-onnx VAD（流式）/ ASR（SenseVoice）/ TTS（vits）适配
+- [x] sherpa-onnx VAD（流式）/ TTS（vits）适配
+- [x] 流式 ASR（streaming-zipformer，段内 partial 渐进）与离线 ASR（SenseVoice）
 - [x] Ollama 流式 LLM、Edge TTS（云端）
-- [x] `TelaFatiPipeline` 边想边说编排 + Spring Boot 自动装配
-- [ ] 语音输入侧接入 Pipeline（麦克风采集 + VAD/ASR 驱动对话）
-- [ ] 流式 ASR（online/streaming 模型，逐字 partial 输出）
-- [ ] VAD / ASR 的自动装配与配置属性
+- [x] `TelaFatiPipeline` 边想边说编排 + `VoicePipeline` 语音对话编排
+- [x] Spring Boot 自动装配（VAD/ASR/LLM/TTS + 两条 Pipeline）
+- [ ] 全双工对话（回答时可打断，barge-in）
 - [ ] 更多 provider（云端 ASR / 其他 LLM 服务）与发布 Maven Central

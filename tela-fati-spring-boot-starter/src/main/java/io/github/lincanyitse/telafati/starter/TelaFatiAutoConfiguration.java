@@ -1,10 +1,15 @@
 package io.github.lincanyitse.telafati.starter;
 
+import io.github.lincanyitse.telafati.asr.AsrEngine;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
 import io.github.lincanyitse.telafati.local.EdgeTtsEngine;
 import io.github.lincanyitse.telafati.local.OllamaLlmEngine;
+import io.github.lincanyitse.telafati.local.SherpaAsrEngine;
+import io.github.lincanyitse.telafati.local.SherpaStreamingAsrEngine;
 import io.github.lincanyitse.telafati.local.SherpaTtsEngine;
+import io.github.lincanyitse.telafati.local.SherpaVadEngine;
 import io.github.lincanyitse.telafati.tts.StreamingTtsEngine;
+import io.github.lincanyitse.telafati.vad.StreamingVadEngine;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -44,10 +49,51 @@ public class TelaFatiAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    @ConditionalOnClass(EdgeTtsEngine.class)
+    @ConditionalOnClass(SherpaVadEngine.class)
+    @ConditionalOnExpression("!''.equals('${tela.fati.vad.model-path:}')")
+    public StreamingVadEngine telaFatiVadEngine(TelaFatiProperties properties) {
+        return new SherpaVadEngine(properties.getVad().getModelPath(), 16000);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnClass(SherpaStreamingAsrEngine.class)
+    @ConditionalOnExpression(
+            "'streaming'.equals('${tela.fati.asr.provider:streaming}')"
+                    + " && !''.equals('${tela.fati.asr.model-dir:}')")
+    public AsrEngine telaFatiStreamingAsrEngine(TelaFatiProperties properties) {
+        return new SherpaStreamingAsrEngine(properties.getAsr().getModelDir(), 16000);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnClass(SherpaAsrEngine.class)
+    @ConditionalOnExpression(
+            "'offline'.equals('${tela.fati.asr.provider:}')"
+                    + " && !''.equals('${tela.fati.asr.model-dir:}')")
+    public AsrEngine telaFatiOfflineAsrEngine(TelaFatiProperties properties) {
+        java.nio.file.Path dir = java.nio.file.Path.of(properties.getAsr().getModelDir());
+        java.nio.file.Path model = dir.resolve("model.onnx");
+        if (!java.nio.file.Files.isRegularFile(model)) {
+            model = dir.resolve("model.int8.onnx");
+        }
+        return new SherpaAsrEngine(model.toString(), dir.resolve("tokens.txt").toString(), 16000);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
     @ConditionalOnExpression("'edge'.equals('${tela.fati.tts.provider:}')")
     public StreamingTtsEngine telaFatiEdgeTtsEngine(TelaFatiProperties properties) {
         return new EdgeTtsEngine(properties.getTts().getVoice());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnBean({StreamingVadEngine.class, AsrEngine.class,
+            StreamingLlmEngine.class, StreamingTtsEngine.class})
+    public VoicePipeline telaFatiVoicePipeline(StreamingVadEngine vad, AsrEngine asr,
+                                               StreamingLlmEngine llm, StreamingTtsEngine tts) {
+        return new VoicePipeline(vad, asr, llm, tts);
     }
 
     @Bean
