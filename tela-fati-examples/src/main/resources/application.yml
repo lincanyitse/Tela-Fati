@@ -33,3 +33,15 @@ tela:
       #   text: 你好，我是 Tela Fati。
       #   voice: zh-CN-XiaoxiaoNeural
       #   output: edge-output.mp3
+
+      # 语音对话 Demo:语音输入 → VAD → ASR → LLM → TTS 播放
+      # 需要 <models>/silero_vad.onnx + streaming-zipformer-zh-14M/(或 sense-voice/) + vits-melo-tts-zh_en/
+      voice-chat: false
+      # voice:
+      #   input: wav            # mic 或 wav(wav 需配 voice.wav,无头环境可用)
+      #   wav: D:/recordings/ask.wav
+      #   play: true            # false 时回答写文件(voice.output)
+      #   asr: streaming        # streaming 或 offline(SenseVoice)
+      #   tts: sherpa           # sherpa 或 edge
+      #   rounds: 100           # mic 模式最大轮次
+      #   output: voice-output.wav

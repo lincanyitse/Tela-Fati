@@ -74,6 +74,13 @@
                 <artifactId>sherpa-onnx-native-lib-win-x64</artifactId>
                 <version>${sherpa-onnx.version}</version>
             </dependency>
+
+            <!-- MP3 解码（Edge TTS 播放用，纯 Java 无原生库） -->
+            <dependency>
+                <groupId>com.googlecode.soundlibs</groupId>
+                <artifactId>jlayer</artifactId>
+                <version>${jlayer.version}</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 </project>
