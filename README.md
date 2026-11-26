@@ -15,6 +15,7 @@
 | LLM | `StreamingLlmEngine` | `OllamaLlmEngine`（local） | Ollama `/v1/chat/completions`，SSE 流式 |
 | TTS | `StreamingTtsEngine` | `SherpaTtsEngine`（local） / `EdgeTtsEngine`（云端） | vits 系离线合成（PCM16）/ Edge 朗读（MP3） |
 | 音频 IO | — | `MicrophoneInput` / `SpeakerOutput`（core） | JDK javax.sound：麦克风帧流 / PCM16 播放 |
+| 编解码 | `AudioEncoder` / `AudioDecoder` | `OpusEncoder` / `OpusDecoder`（codec） | libopus（JNA，native 自动加载）+ Ogg 封装写出 `.opus` |
 
 ## 项目结构
 
@@ -27,6 +28,7 @@ tela-fati
 ├── tela-fati-asr                      # 自动语音识别（ASR）能力抽象
 ├── tela-fati-llm                      # 大语言模型（LLM）能力抽象
 ├── tela-fati-tts                      # 语音合成（TTS）能力抽象
+├── tela-fati-codec                    # 音频编解码：Opus（libopus JNA）+ Ogg 封装
 ├── tela-fati-local                    # 引擎实现：sherpa-onnx ×3 / Ollama / Edge TTS
 ├── tela-fati-spring-boot-starter      # 自动装配 + TelaFatiPipeline 编排
 └── tela-fati-examples                 # 可运行 Demo ×4，依赖 starter
@@ -107,6 +109,9 @@ java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
   --tela.fati.demo.ollama.model=qwen2.5:7b `
   --tela.fati.demo.output=pipeline-output.wav
 ```
+
+`--tela.fati.demo.output` 以 `.opus` 结尾时自动走 Opus 编码（重采样 48kHz → libopus → Ogg 封装），
+体积约为 WAV 的 1/20，可直接用播放器打开。
 
 句子在 LLM 流上实时切出，切出即合成：第一句的 TTS 早于 LLM 全部输出完成。
 
@@ -255,6 +260,7 @@ public final class MyTtsEngine implements StreamingTtsEngine {
 - sherpa-onnx 的 native jar 按平台分发（当前 BOM 管理 win-x64），fat jar 体积较大
 - `model.int8.onnx` 若来自 GitHub 发布包，注意可能是 LFS 指针文件（约 133 字节），请改用完整 `model.onnx`
 - Edge TTS 走微软云端，长文本受服务侧速率限制；生产使用请遵守微软服务条款
+- 编解码选型：只做 Opus（语音标配）；Speex 已被 Opus 取代不再封装；MP3 仅解码（jlayer，编码需 libmp3lame 价值低不做）
 
 ## 路线图
 
@@ -265,5 +271,6 @@ public final class MyTtsEngine implements StreamingTtsEngine {
 - [x] Ollama 流式 LLM、Edge TTS（云端）
 - [x] `TelaFatiPipeline` 边想边说编排 + `VoicePipeline` 语音对话编排
 - [x] Spring Boot 自动装配（VAD/ASR/LLM/TTS + 两条 Pipeline）
+- [x] Opus 编解码（libopus JNA + Ogg 封装，`tela-fati-codec`）与 PCM 重采样
 - [ ] 全双工对话（回答时可打断，barge-in）
 - [ ] 更多 provider（云端 ASR / 其他 LLM 服务）与发布 Maven Central

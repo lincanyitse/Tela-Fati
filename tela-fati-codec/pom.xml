@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.lincanyitse</groupId>
+        <artifactId>tela-fati-parent</artifactId>
+        <version>1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>tela-fati-codec</artifactId>
+    <name>Tela Fati Codec</name>
+    <description>音频编解码：Opus 编解码 SPI、Ogg 封装写出（依赖 core）。</description>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>io.github.lincanyitse</groupId>
+                <artifactId>tela-fati-bom</artifactId>
+                <version>${project.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+        <dependency>
+            <groupId>io.github.lincanyitse</groupId>
+            <artifactId>tela-fati-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>club.minnced</groupId>
+            <artifactId>opus-java</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>club.minnced</groupId>
+            <artifactId>opus-java-natives</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>net.java.dev.jna</groupId>
+            <artifactId>jna</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

@@ -1,10 +1,15 @@
 package io.github.lincanyitse.telafati.examples;
 
+import io.github.lincanyitse.telafati.audio.PcmFrames;
+import io.github.lincanyitse.telafati.audio.PcmResampler;
+import io.github.lincanyitse.telafati.codec.OggOpusWriter;
+import io.github.lincanyitse.telafati.codec.OpusEncoder;
 import io.github.lincanyitse.telafati.examples.support.WavWriter;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
 import io.github.lincanyitse.telafati.local.OllamaLlmEngine;
 import io.github.lincanyitse.telafati.local.SherpaTtsEngine;
 import io.github.lincanyitse.telafati.reactive.FlowCollectors;
+import io.github.lincanyitse.telafati.reactive.FlowPublishers;
 import io.github.lincanyitse.telafati.starter.TelaFatiPipeline;
 import io.github.lincanyitse.telafati.tts.StreamingTtsEngine;
 import org.slf4j.Logger;
@@ -77,16 +82,36 @@ public class PipelineDemoRunner implements CommandLineRunner {
             long elapsed = System.currentTimeMillis() - t0;
 
             Path outPath = Path.of(output);
-            WavWriter.write(outPath, pcm.toByteArray(), tts.sampleRate());
             double seconds = pcm.size() / 2.0 / tts.sampleRate();
-            log.info("Pipeline 完成：{} 秒音频已写出到 {}（{} Hz，端到端 {} ms）",
-                    String.format("%.2f", seconds), outPath.toAbsolutePath(), tts.sampleRate(), elapsed);
+            if (outPath.toString().endsWith(".opus")) {
+                writeOpus(outPath, pcm.toByteArray(), tts.sampleRate());
+                log.info("Pipeline 完成：{} 秒音频已编码为 Opus 写出到 {}（端到端 {} ms）",
+                        String.format("%.2f", seconds), outPath.toAbsolutePath(), elapsed);
+            } else {
+                WavWriter.write(outPath, pcm.toByteArray(), tts.sampleRate());
+                log.info("Pipeline 完成：{} 秒音频已写出到 {}（{} Hz，端到端 {} ms）",
+                        String.format("%.2f", seconds), outPath.toAbsolutePath(), tts.sampleRate(), elapsed);
+            }
         } catch (Exception e) {
             if (e instanceof ConnectException) {
                 log.error("无法连接 Ollama（{}）。请先启动 Ollama 服务。", baseUrl);
             } else {
                 throw e;
             }
+        }
+    }
+
+    private void writeOpus(Path outPath, byte[] pcm, int sampleRate) throws Exception {
+        byte[] pcm48 = PcmResampler.resample(pcm, sampleRate, 48000);
+        try (OpusEncoder encoder = new OpusEncoder(48000, 1, 32000)) {
+            List<byte[]> packets = FlowCollectors.collectList(encoder.encode(
+                    FlowPublishers.fromIterable(PcmFrames.split(pcm48, encoder.frameBytes()))));
+            try (var out = Files.newOutputStream(outPath)) {
+                OggOpusWriter.write(out, packets, 1);
+            }
+            long oggBytes = Files.size(outPath);
+            log.info("Opus 编码：{} 包，{} KB（PCM 的 1/{}）",
+                    packets.size(), oggBytes / 1024, pcm48.length / Math.max(1, oggBytes));
         }
     }
 }

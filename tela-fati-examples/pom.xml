@@ -35,6 +35,10 @@
             <groupId>io.github.lincanyitse</groupId>
             <artifactId>tela-fati-local</artifactId>
         </dependency>
+        <dependency>
+            <groupId>io.github.lincanyitse</groupId>
+            <artifactId>tela-fati-codec</artifactId>
+        </dependency>
         <!-- Edge TTS 的 MP3 解码播放 -->
         <dependency>
             <groupId>com.googlecode.soundlibs</groupId>

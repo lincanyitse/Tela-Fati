@@ -1,0 +1,139 @@
+package io.github.lincanyitse.telafati.codec;
+
+import club.minnced.opus.util.OpusLibrary;
+import com.sun.jna.ptr.PointerByReference;
+import tomp2p.opuswrapper.Opus;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.IntBuffer;
+import java.nio.ShortBuffer;
+import java.util.Arrays;
+import java.util.Objects;
+import java.util.concurrent.Flow;
+
+/**
+ * Opus 编码器（libopus，经 opus-java JNA 封装；native 随 opus-java-natives 自动加载）。
+ * 输入 20ms PCM16 帧，输出 Opus 包。单线程使用。
+ */
+public final class OpusEncoder implements AudioEncoder {
+
+    static {
+        try {
+            OpusLibrary.loadFromJar();
+        } catch (IOException e) {
+            throw new ExceptionInInitializerError("加载 libopus native 失败: " + e.getMessage());
+        }
+    }
+
+    private static final int MAX_PACKET_BYTES = 4000;
+
+    private final PointerByReference handle;
+    private final int sampleRate;
+    private final int channels;
+    private final int frameSize;
+    private volatile boolean running = true;
+
+    /**
+     * @param sampleRate 采样率（Opus 支持 8000/12000/16000/24000/48000）
+     * @param channels   声道数（1 或 2）
+     * @param bitrate    目标码率（bps，语音建议 24000–48000）
+     */
+    public OpusEncoder(int sampleRate, int channels, int bitrate) {
+        this.sampleRate = sampleRate;
+        this.channels = channels;
+        this.frameSize = sampleRate * 20 / 1000;
+        IntBuffer error = IntBuffer.allocate(1);
+        this.handle = Opus.INSTANCE.opus_encoder_create(
+                sampleRate, channels, Opus.OPUS_APPLICATION_VOIP, error);
+        if (error.get(0) != Opus.OPUS_OK) {
+            throw new IllegalStateException("opus_encoder_create 失败: " + error.get(0));
+        }
+        Opus.INSTANCE.opus_encoder_ctl(handle, Opus.OPUS_SET_BITRATE_REQUEST, bitrate);
+    }
+
+    /** 单帧字节数（20ms × 采样率 × 声道 × 2）。 */
+    public int frameBytes() {
+        return frameSize * channels * 2;
+    }
+
+    @Override
+    public Flow.Publisher<byte[]> encode(Flow.Publisher<byte[]> pcm16Frames) {
+        Objects.requireNonNull(pcm16Frames, "pcm16Frames must not be null");
+        return subscriber -> pcm16Frames.subscribe(new Flow.Subscriber<>() {
+            private byte[] pending = new byte[0];
+
+            @Override
+            public void onSubscribe(Flow.Subscription subscription) {
+                subscriber.onSubscribe(subscription);
+                subscription.request(Long.MAX_VALUE);
+            }
+
+            @Override
+            public void onNext(byte[] frame) {
+                byte[] merged = pending.length == 0 ? frame : concat(pending, frame);
+                int offset = 0;
+                while (merged.length - offset >= frameBytes()) {
+                    subscriber.onNext(encodeFrame(Arrays.copyOfRange(merged, offset, offset + frameBytes())));
+                    offset += frameBytes();
+                }
+                pending = Arrays.copyOfRange(merged, offset, merged.length);
+            }
+
+            @Override
+            public void onError(Throwable throwable) {
+                subscriber.onError(throwable);
+            }
+
+            @Override
+            public void onComplete() {
+                if (pending.length >= 2) {
+                    byte[] padded = Arrays.copyOf(pending, frameBytes());
+                    subscriber.onNext(encodeFrame(padded));
+                }
+                subscriber.onComplete();
+            }
+
+            private byte[] concat(byte[] a, byte[] b) {
+                byte[] out = Arrays.copyOf(a, a.length + b.length);
+                System.arraycopy(b, 0, out, a.length, b.length);
+                return out;
+            }
+        });
+    }
+
+    private byte[] encodeFrame(byte[] pcm16Le) {
+        short[] samples = new short[pcm16Le.length / 2];
+        for (int i = 0; i < samples.length; i++) {
+            samples[i] = (short) ((pcm16Le[i * 2] & 0xFF) | (pcm16Le[i * 2 + 1] << 8));
+        }
+        ShortBuffer pcm = ByteBuffer.allocateDirect(samples.length * 2)
+                .order(java.nio.ByteOrder.nativeOrder()).asShortBuffer();
+        pcm.put(samples).flip();
+        ByteBuffer packet = ByteBuffer.allocateDirect(MAX_PACKET_BYTES);
+        int written = Opus.INSTANCE.opus_encode(handle, pcm, frameSize, packet, MAX_PACKET_BYTES);
+        if (written < 0) {
+            throw new IllegalStateException("opus_encode 失败: " + written);
+        }
+        // JNA 从地址 0 写入，position 未动，勿 flip
+        byte[] out = new byte[written];
+        packet.get(out);
+        return out;
+    }
+
+    @Override
+    public String name() {
+        return "opus-encoder";
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+
+    @Override
+    public void close() {
+        running = false;
+        Opus.INSTANCE.opus_encoder_destroy(handle);
+    }
+}

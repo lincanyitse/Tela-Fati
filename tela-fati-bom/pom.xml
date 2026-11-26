@@ -54,6 +54,11 @@
             </dependency>
             <dependency>
                 <groupId>io.github.lincanyitse</groupId>
+                <artifactId>tela-fati-codec</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.lincanyitse</groupId>
                 <artifactId>tela-fati-local</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -80,6 +85,23 @@
                 <groupId>com.googlecode.soundlibs</groupId>
                 <artifactId>jlayer</artifactId>
                 <version>${jlayer.version}</version>
+            </dependency>
+
+            <!-- Opus 编解码（JNA 封装，native 已按平台打包自动加载） -->
+            <dependency>
+                <groupId>club.minnced</groupId>
+                <artifactId>opus-java</artifactId>
+                <version>${opus-java.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>club.minnced</groupId>
+                <artifactId>opus-java-natives</artifactId>
+                <version>${opus-java.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>net.java.dev.jna</groupId>
+                <artifactId>jna</artifactId>
+                <version>${jna.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>
