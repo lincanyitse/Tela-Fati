@@ -1,8 +1,11 @@
 package io.github.lincanyitse.telafati.codec;
 
+import club.minnced.opus.util.OpusLibrary;
 import io.github.lincanyitse.telafati.audio.PcmFrames;
 import io.github.lincanyitse.telafati.reactive.FlowCollectors;
 import io.github.lincanyitse.telafati.reactive.FlowPublishers;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -14,6 +17,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class OpusRoundTripTest {
 
     private static final int RATE = 48000;
+
+    @BeforeAll
+    static void assumeNativeSupported() {
+        // opus-java-natives 1.1.1 无 darwin-aarch64(Apple Silicon),该平台跳过
+        Assumptions.assumeTrue(OpusLibrary.isSupportedPlatform(),
+                "libopus native 不支持当前平台,跳过 Opus 测试");
+    }
 
     @Test
     void encodeDecodeRoundTrip() {

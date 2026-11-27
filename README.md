@@ -263,6 +263,8 @@ public final class MyTtsEngine implements StreamingTtsEngine {
 - `model.int8.onnx` 若来自 GitHub 发布包，注意可能是 LFS 指针文件（约 133 字节），请改用完整 `model.onnx`
 - Edge TTS 走微软云端，长文本受服务侧速率限制；生产使用请遵守微软服务条款
 - 编解码选型：只做 Opus（语音标配）；Speex 已被 Opus 取代不再封装；MP3 仅解码（jlayer，编码需 libmp3lame 价值低不做）
+- `opus-java-natives` 1.1.1 不含 darwin-aarch64：Apple Silicon 上 Opus 编解码不可用（单测自动跳过）；
+  如需支持可自行 `brew install opus` 并让 JNA 从系统路径加载，或等待上游更新
 
 ## 路线图
 
