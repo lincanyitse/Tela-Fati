@@ -64,7 +64,7 @@ java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
 sherpa-onnx 官方不在 Maven Central，先把 release 资产装进本地仓库：
 
 ```powershell
-# 默认 win-x64；其他平台：-Platform linux-x64 / osx-aarch64 等
+# 自动探测当前平台（win/linux/mac × x64/arm64）；也可显式指定：-Platform linux-x64
 powershell -ExecutionPolicy Bypass -File scripts/install-sherpa-onnx.ps1
 ```
 
@@ -257,7 +257,9 @@ public final class MyTtsEngine implements StreamingTtsEngine {
 
 **已知限制**：
 
-- sherpa-onnx 的 native jar 按平台分发（当前 BOM 管理 win-x64），fat jar 体积较大
+- sherpa-onnx 的 native jar 按平台分发，由 `tela-fati-local` 的 OS 条件 profile 自动选择
+  （win/linux/mac × x64/arm64 开箱即用）；`tela-fati-examples` 的 fat jar 默认只含当前平台 native，
+  需要单 jar 全平台运行用 `mvn package -Pall-natives`（实测约 75MB，含 6 平台 native）
 - `model.int8.onnx` 若来自 GitHub 发布包，注意可能是 LFS 指针文件（约 133 字节），请改用完整 `model.onnx`
 - Edge TTS 走微软云端，长文本受服务侧速率限制；生产使用请遵守微软服务条款
 - 编解码选型：只做 Opus（语音标配）；Speex 已被 Opus 取代不再封装；MP3 仅解码（jlayer，编码需 libmp3lame 价值低不做）
@@ -272,5 +274,6 @@ public final class MyTtsEngine implements StreamingTtsEngine {
 - [x] `TelaFatiPipeline` 边想边说编排 + `VoicePipeline` 语音对话编排
 - [x] Spring Boot 自动装配（VAD/ASR/LLM/TTS + 两条 Pipeline）
 - [x] Opus 编解码（libopus JNA + Ogg 封装，`tela-fati-codec`）与 PCM 重采样
+- [x] 全平台 native 自动选择（win/linux/mac × x64/arm64，CI 三平台矩阵）
 - [ ] 全双工对话（回答时可打断，barge-in）
 - [ ] 更多 provider（云端 ASR / 其他 LLM 服务）与发布 Maven Central

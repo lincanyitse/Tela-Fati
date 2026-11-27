@@ -51,14 +51,104 @@
             <groupId>com.k2fsa.sherpa.onnx</groupId>
             <artifactId>sherpa-onnx-jvm</artifactId>
         </dependency>
-        <dependency>
-            <groupId>com.k2fsa.sherpa.onnx</groupId>
-            <artifactId>sherpa-onnx-native-lib-win-x64</artifactId>
-        </dependency>
         <!-- JSON 解析，版本由 BOM 内 spring-boot-dependencies 统一管理 -->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
         </dependency>
     </dependencies>
+
+    <!-- sherpa-onnx native 按构建/运行平台自动选择；下游消费者同样按本机 OS 激活 -->
+    <profiles>
+        <profile>
+            <id>native-win-x64</id>
+            <activation>
+                <os>
+                    <family>windows</family>
+                    <arch>amd64</arch>
+                </os>
+            </activation>
+            <dependencies>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-win-x64</artifactId>
+                </dependency>
+            </dependencies>
+        </profile>
+        <profile>
+            <id>native-win-arm64</id>
+            <activation>
+                <os>
+                    <family>windows</family>
+                    <arch>aarch64</arch>
+                </os>
+            </activation>
+            <dependencies>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-win-arm64</artifactId>
+                </dependency>
+            </dependencies>
+        </profile>
+        <profile>
+            <id>native-linux-x64</id>
+            <activation>
+                <os>
+                    <family>linux</family>
+                    <arch>amd64</arch>
+                </os>
+            </activation>
+            <dependencies>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-linux-x64</artifactId>
+                </dependency>
+            </dependencies>
+        </profile>
+        <profile>
+            <id>native-linux-aarch64</id>
+            <activation>
+                <os>
+                    <family>linux</family>
+                    <arch>aarch64</arch>
+                </os>
+            </activation>
+            <dependencies>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-linux-aarch64</artifactId>
+                </dependency>
+            </dependencies>
+        </profile>
+        <profile>
+            <id>native-osx-x64</id>
+            <activation>
+                <os>
+                    <family>mac</family>
+                    <arch>x86_64</arch>
+                </os>
+            </activation>
+            <dependencies>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-osx-x64</artifactId>
+                </dependency>
+            </dependencies>
+        </profile>
+        <profile>
+            <id>native-osx-aarch64</id>
+            <activation>
+                <os>
+                    <family>mac</family>
+                    <arch>aarch64</arch>
+                </os>
+            </activation>
+            <dependencies>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-osx-aarch64</artifactId>
+                </dependency>
+            </dependencies>
+        </profile>
+    </profiles>
 </project>

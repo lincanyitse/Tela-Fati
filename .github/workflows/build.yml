@@ -8,7 +8,11 @@ on:
 
 jobs:
   build:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ windows-latest, ubuntu-latest, macos-latest ]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -21,7 +25,7 @@ jobs:
 
       - name: Install sherpa-onnx jars (not on Maven Central)
         shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File scripts/install-sherpa-onnx.ps1
+        run: pwsh -File scripts/install-sherpa-onnx.ps1
 
       - name: Build and test
         run: mvn -B install

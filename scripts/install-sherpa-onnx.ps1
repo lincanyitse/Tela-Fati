@@ -1,7 +1,7 @@
 param(
     [string]$Version = "2.0.3",
-    [ValidateSet("win-x64", "win-arm64", "linux-x64", "linux-aarch64", "osx-x64", "osx-aarch64")]
-    [string]$Platform = "win-x64"
+    [ValidateSet("auto", "win-x64", "win-arm64", "linux-x64", "linux-aarch64", "osx-x64", "osx-aarch64")]
+    [string]$Platform = "auto"
 )
 
 # Downloads sherpa-onnx official release Java assets and installs them into the
@@ -9,16 +9,29 @@ param(
 # coordinates below mirror the official release asset names:
 #   com.k2fsa.sherpa.onnx:sherpa-onnx-jvm
 #   com.k2fsa.sherpa.onnx:sherpa-onnx-native-lib-<platform>
+# Works on Windows PowerShell 5.1 and PowerShell 7+ (Linux/macOS included).
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
+if ($Platform -eq "auto") {
+    $osName = "linux"
+    if ($env:OS -eq "Windows_NT") { $osName = "win" }
+    elseif ($IsMacOS) { $osName = "osx" }
+    $archName = "x64"
+    if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -eq "Arm64") {
+        $archName = "aarch64"
+    }
+    $Platform = "$osName-$archName"
+    Write-Host "Auto-detected platform: $Platform"
+}
+
 $baseUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$Version"
-$workDir = Join-Path $env:TEMP "sherpa-onnx-$Version"
+$workDir = Join-Path ([IO.Path]::GetTempPath()) "sherpa-onnx-$Version"
 New-Item -ItemType Directory -Force $workDir | Out-Null
 
 $mvn = (Get-Command mvn -ErrorAction SilentlyContinue).Source
-if (-not $mvn) {
+if (-not $mvn -and $env:USERPROFILE) {
     $mvn = Get-ChildItem "$env:USERPROFILE\.m2\wrapper\dists\*\*\bin\mvn.cmd" -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1 -ExpandProperty FullName

@@ -79,6 +79,31 @@
                 <artifactId>sherpa-onnx-native-lib-win-x64</artifactId>
                 <version>${sherpa-onnx.version}</version>
             </dependency>
+            <dependency>
+                <groupId>com.k2fsa.sherpa.onnx</groupId>
+                <artifactId>sherpa-onnx-native-lib-win-arm64</artifactId>
+                <version>${sherpa-onnx.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.k2fsa.sherpa.onnx</groupId>
+                <artifactId>sherpa-onnx-native-lib-linux-x64</artifactId>
+                <version>${sherpa-onnx.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.k2fsa.sherpa.onnx</groupId>
+                <artifactId>sherpa-onnx-native-lib-linux-aarch64</artifactId>
+                <version>${sherpa-onnx.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.k2fsa.sherpa.onnx</groupId>
+                <artifactId>sherpa-onnx-native-lib-osx-x64</artifactId>
+                <version>${sherpa-onnx.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.k2fsa.sherpa.onnx</groupId>
+                <artifactId>sherpa-onnx-native-lib-osx-aarch64</artifactId>
+                <version>${sherpa-onnx.version}</version>
+            </dependency>
 
             <!-- MP3 解码（Edge TTS 播放用，纯 Java 无原生库） -->
             <dependency>

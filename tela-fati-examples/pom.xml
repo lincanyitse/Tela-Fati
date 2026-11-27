@@ -61,4 +61,37 @@
             </plugin>
         </plugins>
     </build>
+
+    <!-- mvn package -Pall-natives：打出含全部平台 sherpa native 的 fat jar（约 75MB，单 jar 到处跑） -->
+    <profiles>
+        <profile>
+            <id>all-natives</id>
+            <dependencies>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-win-x64</artifactId>
+                </dependency>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-win-arm64</artifactId>
+                </dependency>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-linux-x64</artifactId>
+                </dependency>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-linux-aarch64</artifactId>
+                </dependency>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-osx-x64</artifactId>
+                </dependency>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-osx-aarch64</artifactId>
+                </dependency>
+            </dependencies>
+        </profile>
+    </profiles>
 </project>
