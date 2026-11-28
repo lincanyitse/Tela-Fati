@@ -11,6 +11,9 @@ public class TelaFatiProperties {
     /** Ollama（OpenAI 兼容接口）配置 */
     private Ollama ollama = new Ollama();
 
+    /** 云端 LLM（OpenAI 兼容）配置 */
+    private Llm llm = new Llm();
+
     /** sherpa-onnx TTS 模型配置 */
     private Tts tts = new Tts();
 
@@ -26,6 +29,14 @@ public class TelaFatiProperties {
 
     public void setOllama(Ollama ollama) {
         this.ollama = ollama;
+    }
+
+    public Llm getLlm() {
+        return llm;
+    }
+
+    public void setLlm(Llm llm) {
+        this.llm = llm;
     }
 
     public Tts getTts() {
@@ -64,6 +75,49 @@ public class TelaFatiProperties {
 
         public void setBaseUrl(String baseUrl) {
             this.baseUrl = baseUrl;
+        }
+
+        public String getModel() {
+            return model;
+        }
+
+        public void setModel(String model) {
+            this.model = model;
+        }
+    }
+
+    public static class Llm {
+        /** 提供方：ollama（默认，本地）或 openai（OpenAI 兼容云端） */
+        private String provider = "ollama";
+        /** 服务地址，provider=openai 时缺省 https://api.openai.com */
+        private String baseUrl = "";
+        /** API Key（云端必填，本地可空） */
+        private String apiKey = "";
+        /** 模型名，provider=openai 时缺省 gpt-4o-mini */
+        private String model = "";
+
+        public String getProvider() {
+            return provider;
+        }
+
+        public void setProvider(String provider) {
+            this.provider = provider;
+        }
+
+        public String getBaseUrl() {
+            return baseUrl;
+        }
+
+        public void setBaseUrl(String baseUrl) {
+            this.baseUrl = baseUrl;
+        }
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey;
         }
 
         public String getModel() {

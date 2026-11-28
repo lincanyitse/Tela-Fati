@@ -4,6 +4,7 @@ import io.github.lincanyitse.telafati.asr.AsrEngine;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
 import io.github.lincanyitse.telafati.local.EdgeTtsEngine;
 import io.github.lincanyitse.telafati.local.OllamaLlmEngine;
+import io.github.lincanyitse.telafati.local.OpenAiLlmEngine;
 import io.github.lincanyitse.telafati.local.SherpaAsrEngine;
 import io.github.lincanyitse.telafati.local.SherpaStreamingAsrEngine;
 import io.github.lincanyitse.telafati.local.SherpaTtsEngine;
@@ -30,8 +31,20 @@ public class TelaFatiAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     @ConditionalOnClass(OllamaLlmEngine.class)
+    @ConditionalOnExpression("'ollama'.equals('${tela.fati.llm.provider:ollama}')")
     public StreamingLlmEngine telaFatiLlmEngine(TelaFatiProperties properties) {
         return new OllamaLlmEngine(properties.getOllama().getBaseUrl(), properties.getOllama().getModel());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnClass(OpenAiLlmEngine.class)
+    @ConditionalOnExpression("'openai'.equals('${tela.fati.llm.provider:}')")
+    public StreamingLlmEngine telaFatiOpenAiLlmEngine(TelaFatiProperties properties) {
+        TelaFatiProperties.Llm llm = properties.getLlm();
+        String baseUrl = llm.getBaseUrl().isEmpty() ? "https://api.openai.com" : llm.getBaseUrl();
+        String model = llm.getModel().isEmpty() ? "gpt-4o-mini" : llm.getModel();
+        return new OpenAiLlmEngine(baseUrl, llm.getApiKey(), model);
     }
 
     @Bean
