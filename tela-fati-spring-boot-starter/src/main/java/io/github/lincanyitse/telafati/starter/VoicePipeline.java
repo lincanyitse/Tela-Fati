@@ -20,14 +20,24 @@ public final class VoicePipeline {
     private final StreamingVadEngine vad;
     private final AsrEngine asr;
     private final TelaFatiPipeline respondPipeline;
+    private final ChatSession chatSession;
 
     public VoicePipeline(StreamingVadEngine vad, AsrEngine asr,
                          StreamingLlmEngine llm, StreamingTtsEngine tts) {
+        this(vad, asr, llm, tts, null);
+    }
+
+    /**
+     * @param chatSession 多轮记忆会话，null 表示无上下文单轮
+     */
+    public VoicePipeline(StreamingVadEngine vad, AsrEngine asr,
+                         StreamingLlmEngine llm, StreamingTtsEngine tts, ChatSession chatSession) {
         this.vad = Objects.requireNonNull(vad, "vad must not be null");
         this.asr = Objects.requireNonNull(asr, "asr must not be null");
         this.respondPipeline = new TelaFatiPipeline(
                 Objects.requireNonNull(llm, "llm must not be null"),
                 Objects.requireNonNull(tts, "tts must not be null"));
+        this.chatSession = chatSession;
     }
 
     /**
@@ -89,7 +99,11 @@ public final class VoicePipeline {
                 maybeComplete();
                 return;
             }
-            respondPipeline.speak(text).subscribe(new ResponseForwarder());
+            if (chatSession != null) {
+                respondPipeline.speak(text, chatSession).subscribe(new ResponseForwarder());
+            } else {
+                respondPipeline.speak(text).subscribe(new ResponseForwarder());
+            }
         }
 
         @Override

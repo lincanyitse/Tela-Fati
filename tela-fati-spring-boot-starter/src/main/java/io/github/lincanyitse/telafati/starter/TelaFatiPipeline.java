@@ -41,6 +41,15 @@ public final class TelaFatiPipeline {
     }
 
     /**
+     * 带多轮记忆的合成：经 {@link ChatSession} 携带历史对话，回复自动写入会话。
+     */
+    public Flow.Publisher<byte[]> speak(String prompt, ChatSession session) {
+        Objects.requireNonNull(session, "session must not be null");
+        return subscriber -> session.chatStream(prompt)
+                .subscribe(new SentenceToSpeech(subscriber, tts, Map.of(), maxSentenceLength));
+    }
+
+    /**
      * prompt → 音频块流（PCM16）。
      *
      * @param llmOptions 透传 LLM 引擎 options（如 system、temperature）
