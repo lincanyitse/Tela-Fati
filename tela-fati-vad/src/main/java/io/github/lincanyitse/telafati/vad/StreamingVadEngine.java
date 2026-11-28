@@ -31,4 +31,14 @@ public interface StreamingVadEngine extends VadEngine {
     default List<SpeechSegment> detect(byte[] pcm) {
         return FlowCollectors.collectList(detect(FlowPublishers.fromIterable(PcmFrames.split(pcm, frameBytes()))));
     }
+
+    /**
+     * 事件流：语音开始/结束的即时信号（SPEECH_START 早于段完成，供打断使用）
+     * 与切分完成的语音段（SPEECH_SEGMENT，携带 {@link SpeechSegment}）。
+     * 单订阅语义与 {@link #detect} 一致。默认不支持。
+     */
+    default Flow.Publisher<io.github.lincanyitse.telafati.event.VadEvent> detectEvents(
+            Flow.Publisher<byte[]> audioStream) {
+        throw new UnsupportedOperationException("该 VAD 实现不支持事件流");
+    }
 }

@@ -30,6 +30,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Flow;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -77,10 +78,6 @@ public class VoiceChatDemoRunner implements CommandLineRunner {
     @Value("${tela.fati.demo.voice.tts:sherpa}")
     private String ttsProvider;
 
-    /** mic 模式最大轮次 */
-    @Value("${tela.fati.demo.voice.rounds:100}")
-    private int maxRounds;
-
     @Value("${tela.fati.demo.voice.output:voice-output.wav}")
     private String output;
 
@@ -104,18 +101,11 @@ public class VoiceChatDemoRunner implements CommandLineRunner {
 
             if ("wav".equals(inputMode)) {
                 runRound(voice, wavFrames(), tts);
+            } else if (tts instanceof SherpaTtsEngine sherpa) {
+                runDuplex(voice, sherpa.sampleRate());
             } else {
-                log.info("麦克风模式：请对麦克风说话（说“再见”结束，Ctrl+C 随时退出）");
-                for (int i = 0; i < maxRounds; i++) {
-                    AtomicReference<String> heard = new AtomicReference<>("");
-                    try (MicrophoneInput mic = MicrophoneInput.open(SAMPLE_RATE)) {
-                        runRound(voice, mic, tts, heard);
-                    }
-                    if (heard.get().contains("再见") || heard.get().contains("拜拜")) {
-                        log.info("再见！");
-                        break;
-                    }
-                }
+                log.error("麦克风打断模式需要本地 sherpa TTS(PCM16 流式播放);"
+                        + "Edge TTS 输出 MP3 无法边收边播,请改用 --tela.fati.demo.voice.tts=sherpa");
             }
         }
     }
@@ -144,6 +134,88 @@ public class VoiceChatDemoRunner implements CommandLineRunner {
         audio.forEach(pcm::writeBytes);
         log.info("回答合成完成：{} 字节，{} ms", pcm.size(), System.currentTimeMillis() - t0);
         handleOutput(pcm.toByteArray(), tts);
+    }
+
+    /**
+     * 麦克风打断模式:单条长会话,边收音频边播放;用户开口即打断当前播报。
+     * 说"再见/拜拜"结束会话。
+     */
+    private void runDuplex(VoicePipeline voice, int playbackRate) throws Exception {
+        log.info("麦克风模式(可打断):请说话,说“再见”结束");
+        ByteArrayOutputStream recorded = new ByteArrayOutputStream();
+        AtomicReference<Flow.Subscription> subscription = new AtomicReference<>();
+        AtomicReference<SpeakerOutput> speakerRef = new AtomicReference<>();
+        CountDownLatch sessionDone = new CountDownLatch(1);
+
+        try (MicrophoneInput mic = MicrophoneInput.open(SAMPLE_RATE)) {
+            SpeakerOutput speaker = play ? SpeakerOutput.open(playbackRate) : null;
+            speakerRef.set(speaker);
+            if (speaker != null) {
+                speaker.startStreaming();
+            }
+            voice.listenAndRespond(mic, new VoicePipeline.Callbacks(
+                    text -> {
+                        log.info("用户说：{}", text);
+                        if (text.contains("再见") || text.contains("拜拜")) {
+                            log.info("再见！");
+                            SpeakerOutput sp = speakerRef.get();
+                            if (sp != null) {
+                                sp.stopPlayback();
+                            }
+                            subscription.get().cancel();
+                            sessionDone.countDown();
+                        }
+                    },
+                    () -> {
+                        SpeakerOutput sp = speakerRef.get();
+                        if (sp != null) {
+                            sp.stopPlayback();
+                            sp.startStreaming();
+                        }
+                        log.info("（已打断，听你讲）");
+                    }))
+                    .subscribe(new Flow.Subscriber<>() {
+                        @Override
+                        public void onSubscribe(Flow.Subscription s) {
+                            subscription.set(s);
+                            s.request(Long.MAX_VALUE);
+                        }
+
+                        @Override
+                        public void onNext(byte[] chunk) {
+                            if (speakerRef.get() != null) {
+                                speakerRef.get().writeChunk(chunk);
+                            } else {
+                                recorded.writeBytes(chunk);
+                            }
+                        }
+
+                        @Override
+                        public void onError(Throwable throwable) {
+                            log.error("会话异常", throwable);
+                            sessionDone.countDown();
+                        }
+
+                        @Override
+                        public void onComplete() {
+                            sessionDone.countDown();
+                        }
+                    });
+            sessionDone.await();
+            if (speaker != null) {
+                speaker.finishStreaming();
+            }
+        } finally {
+            SpeakerOutput speaker = speakerRef.get();
+            if (speaker != null) {
+                speaker.close();
+            }
+        }
+        if (!play && recorded.size() > 0) {
+            Path out = Path.of(output);
+            WavWriter.write(out, recorded.toByteArray(), playbackRate);
+            log.info("已写出 {}", out.toAbsolutePath());
+        }
     }
 
     private void handleOutput(byte[] audio, StreamingTtsEngine tts) throws Exception {

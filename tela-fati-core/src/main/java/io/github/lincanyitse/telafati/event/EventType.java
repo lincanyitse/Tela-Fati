@@ -11,6 +11,9 @@ public enum EventType {
     /** VAD 检测到语音结束 */
     SPEECH_END,
 
+    /** VAD 切分出一个完整语音段（VadEvent 携带段数据） */
+    SPEECH_SEGMENT,
+
     /** ASR 中间识别结果 */
     PARTIAL_TRANSCRIPT,
 

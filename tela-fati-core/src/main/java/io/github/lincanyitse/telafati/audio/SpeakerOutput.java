@@ -8,6 +8,7 @@ import javax.sound.sampled.SourceDataLine;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Flow;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -17,6 +18,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class SpeakerOutput implements AutoCloseable {
 
     private final SourceDataLine line;
+    private final AtomicBoolean stopped = new AtomicBoolean(false);
 
     /**
      * 打开默认输出设备。
@@ -48,6 +50,41 @@ public final class SpeakerOutput implements AutoCloseable {
         line.start();
         line.write(pcm, 0, pcm.length);
         line.drain();
+    }
+
+    /** 流式播放：开始（之后用 {@link #writeChunk} 逐块写入）。 */
+    public void startStreaming() {
+        stopped.set(false);
+        line.start();
+    }
+
+    /** 流式播放：写入一块（缓冲区满时阻塞，天然形成播放节奏）。 */
+    public void writeChunk(byte[] pcm) {
+        if (!stopped.get()) {
+            line.write(pcm, 0, pcm.length);
+        }
+    }
+
+    /** 流式播放：排空缓冲区。 */
+    public void finishStreaming() {
+        line.drain();
+    }
+
+    /**
+     * 打断播放：停线并丢弃缓冲。阻塞中的 write 会提前返回；
+     * 之后可再次 {@link #startStreaming} 复用本输出。
+     */
+    public void stopPlayback() {
+        stopped.set(true);
+        line.stop();
+        line.flush();
+    }
+
+    /** 播放被 {@link #stopPlayback} 打断时由阻塞式 play 抛出。 */
+    public static final class PlaybackStoppedException extends RuntimeException {
+        public PlaybackStoppedException() {
+            super("播放被打断");
+        }
     }
 
     /** 订阅音频块流，边接收边播放，阻塞到播完。 */

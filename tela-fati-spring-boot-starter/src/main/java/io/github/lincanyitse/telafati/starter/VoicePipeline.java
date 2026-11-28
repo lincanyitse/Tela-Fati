@@ -2,6 +2,7 @@ package io.github.lincanyitse.telafati.starter;
 
 import io.github.lincanyitse.telafati.asr.AsrEngine;
 import io.github.lincanyitse.telafati.audio.SpeechSegment;
+import io.github.lincanyitse.telafati.event.VadEvent;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
 import io.github.lincanyitse.telafati.tts.StreamingTtsEngine;
 import io.github.lincanyitse.telafati.vad.StreamingVadEngine;
@@ -52,6 +53,155 @@ public final class VoicePipeline {
         } : onUserText;
         return subscriber -> vad.detect(micFrames)
                 .subscribe(new SegmentToResponse(subscriber, textListener));
+    }
+
+    /** 双工回调。 */
+    public record Callbacks(Consumer<String> onUserText, Runnable onBargeIn) {
+    }
+
+    /**
+     * 可打断（barge-in）版本：回答期间持续监听，检测到用户开口（SPEECH_START）
+     * 即取消当前回答并回调 {@code onBargeIn}（调用方可停止播放）。
+     * 取消语义：停止向下游发射音频块；底层 HTTP/合成可能跑完但结果被丢弃。
+     */
+    public Flow.Publisher<byte[]> listenAndRespond(Flow.Publisher<byte[]> micFrames, Callbacks callbacks) {
+        Objects.requireNonNull(micFrames, "micFrames must not be null");
+        Objects.requireNonNull(callbacks, "callbacks must not be null");
+        Consumer<String> textListener = callbacks.onUserText() == null ? text -> {
+        } : callbacks.onUserText();
+        Runnable bargeIn = callbacks.onBargeIn() == null ? () -> {
+        } : callbacks.onBargeIn();
+        return subscriber -> vad.detectEvents(micFrames)
+                .subscribe(new DuplexSession(subscriber, textListener, bargeIn));
+    }
+
+    /** 双工会话：SPEECH_START 触发打断，SPEECH_SEGMENT 触发识别与回答。 */
+    private final class DuplexSession implements Flow.Subscriber<VadEvent> {
+
+        private final Flow.Subscriber<? super byte[]> downstream;
+        private final Consumer<String> onUserText;
+        private final Runnable onBargeIn;
+        private volatile boolean responding;
+        private volatile Flow.Subscription responseSubscription;
+        private boolean vadEnded;
+        private boolean terminated;
+
+        DuplexSession(Flow.Subscriber<? super byte[]> downstream,
+                      Consumer<String> onUserText, Runnable onBargeIn) {
+            this.downstream = downstream;
+            this.onUserText = onUserText;
+            this.onBargeIn = onBargeIn;
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription subscription) {
+            downstream.onSubscribe(new Flow.Subscription() {
+                @Override
+                public void request(long n) {
+                    subscription.request(n);
+                }
+
+                @Override
+                public void cancel() {
+                    subscription.cancel();
+                    Flow.Subscription current = responseSubscription;
+                    if (current != null) {
+                        current.cancel();
+                    }
+                }
+            });
+            subscription.request(Long.MAX_VALUE);
+        }
+
+        @Override
+        public void onNext(VadEvent event) {
+            switch (event.type()) {
+                case SPEECH_START -> {
+                    if (responding) {
+                        responding = false;
+                        Flow.Subscription current = responseSubscription;
+                        if (current != null) {
+                            current.cancel();
+                        }
+                        onBargeIn.run();
+                    }
+                }
+                case SPEECH_SEGMENT -> {
+                    if (!responding) {
+                        startResponse(event.segment());
+                    }
+                }
+                default -> {
+                }
+            }
+        }
+
+        private void startResponse(SpeechSegment segment) {
+            responding = true;
+            String text = asr.transcribe(segment).strip();
+            onUserText.accept(text);
+            if (text.isEmpty()) {
+                responding = false;
+                maybeComplete();
+                return;
+            }
+            Flow.Publisher<byte[]> audio = chatSession != null
+                    ? respondPipeline.speak(text, chatSession)
+                    : respondPipeline.speak(text);
+            audio.subscribe(new DuplexForwarder());
+        }
+
+        @Override
+        public void onError(Throwable throwable) {
+            if (!terminated) {
+                terminated = true;
+                downstream.onError(throwable);
+            }
+        }
+
+        @Override
+        public void onComplete() {
+            vadEnded = true;
+            maybeComplete();
+        }
+
+        private void maybeComplete() {
+            if (vadEnded && !responding && !terminated) {
+                terminated = true;
+                downstream.onComplete();
+            }
+        }
+
+        /** 转发当前回答的音频块；打断后迟到的块被丢弃。 */
+        private final class DuplexForwarder implements Flow.Subscriber<byte[]> {
+            @Override
+            public void onSubscribe(Flow.Subscription subscription) {
+                responseSubscription = subscription;
+                subscription.request(Long.MAX_VALUE);
+            }
+
+            @Override
+            public void onNext(byte[] chunk) {
+                if (responding) {
+                    downstream.onNext(chunk);
+                }
+            }
+
+            @Override
+            public void onError(Throwable throwable) {
+                if (!terminated) {
+                    terminated = true;
+                    downstream.onError(throwable);
+                }
+            }
+
+            @Override
+            public void onComplete() {
+                responding = false;
+                responseSubscription = null;
+                maybeComplete();
+            }
+        }
     }
 
     /** VAD 语音段 → 识别 → 应答音频；段与段严格串行。 */
