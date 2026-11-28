@@ -4,7 +4,9 @@
 
 - **双接口 SPI**：每个能力都有非流式（`XxxEngine`）与流式（`StreamingXxxEngine`）接口，流式以 default 方法桥接非流式调用——离线引擎（如 SenseVoice）无需伪造流式，流式引擎自动获得阻塞调用
 - **零侵入编排**：`TelaFatiPipeline` 把 LLM 流式输出实时分句、逐句送 TTS 合成（边想边说），句级串行天然形成反压
-- **零额外 HTTP 依赖**：Ollama（SSE）与 Edge TTS（WebSocket）均基于 JDK 11+ `HttpClient` 实现
+- **语音助手级体验**：`VoicePipeline` 全双工对话——用户开口即打断播报（barge-in）、`ChatSession` 多轮记忆
+- **provider 无关**：本地（sherpa-onnx / Ollama）与云端（Edge TTS / OpenAI 兼容 LLM）可自由组合
+- **零额外 HTTP 依赖**：Ollama / OpenAI（SSE）与 Edge TTS（WebSocket）均基于 JDK 11+ `HttpClient` 实现
 
 ## 引擎矩阵
 
@@ -12,7 +14,7 @@
 | --- | --- | --- | --- |
 | VAD | `StreamingVadEngine` | `SherpaVadEngine`（local） | silero，流式切分语音段 |
 | ASR | `AsrEngine` / `StreamingAsrEngine` | `SherpaStreamingAsrEngine`（local）/ `SherpaAsrEngine`（local） | 流式 zipformer（段内 partial 渐进）/ SenseVoice 离线整段 |
-| LLM | `StreamingLlmEngine` | `OllamaLlmEngine`（local） | Ollama `/v1/chat/completions`，SSE 流式 |
+| LLM | `StreamingLlmEngine` | `OllamaLlmEngine` / `OpenAiLlmEngine`（local） | Ollama 本地 / OpenAI 兼容云端（API Key + SSE 流式） |
 | TTS | `StreamingTtsEngine` | `SherpaTtsEngine`（local） / `EdgeTtsEngine`（云端） | vits 系离线合成（PCM16）/ Edge 朗读（MP3） |
 | 音频 IO | — | `MicrophoneInput` / `SpeakerOutput`（core） | JDK javax.sound：麦克风帧流 / PCM16 播放 |
 | 编解码 | `AudioEncoder` / `AudioDecoder` | `OpusEncoder` / `OpusDecoder`（codec） | libopus（JNA，native 自动加载）+ Ogg 封装写出 `.opus` |
@@ -186,6 +188,11 @@ tela:
     ollama:
       base-url: http://localhost:11434   # Ollama 服务地址
       model: qwen2.5:7b                  # 模型名
+    llm:
+      provider: ollama                   # ollama（默认）或 openai（OpenAI 兼容云端）
+      # base-url: https://api.deepseek.com   # provider=openai 时生效，缺省 api.openai.com
+      # api-key: sk-xxx
+      # model: deepseek-chat               # provider=openai 缺省 gpt-4o-mini
     tts:
       provider: local                    # local（sherpa-onnx，需模型）或 edge（云端 Edge TTS）
       model-path: D:/models/vits-melo-tts-zh_en/model.onnx
@@ -211,6 +218,14 @@ VoicePipeline voice;
 // 麦克风帧流 → 回答音频流；onUserText 回调拿到识别文本
 List<byte[]> answer = FlowCollectors.collectList(
     voice.listenAndRespond(micFrames, text -> log.info("用户说：{}", text)));
+
+// 可打断全双工 + 多轮记忆
+ChatSession session = new ChatSession(llm, "你是一个简洁的语音助手", 10);
+VoicePipeline duplex = new VoicePipeline(vad, asr, llm, tts, session);
+duplex.listenAndRespond(micFrames, new VoicePipeline.Callbacks(
+    text -> log.info("用户说：{}", text),
+    () -> speaker.stopPlayback()          // 用户开口,停止当前播报
+));
 ```
 
 ### Demo 参数速查
@@ -277,5 +292,8 @@ public final class MyTtsEngine implements StreamingTtsEngine {
 - [x] Spring Boot 自动装配（VAD/ASR/LLM/TTS + 两条 Pipeline）
 - [x] Opus 编解码（libopus JNA + Ogg 封装，`tela-fati-codec`）与 PCM 重采样
 - [x] 全平台 native 自动选择（win/linux/mac × x64/arm64，CI 三平台矩阵）
-- [ ] 全双工对话（回答时可打断，barge-in）
-- [ ] 更多 provider（云端 ASR / 其他 LLM 服务）与发布 Maven Central
+- [x] OpenAI 兼容云端 LLM（API Key 透传，DeepSeek/通义/Kimi 等即配即用）
+- [x] 多轮对话记忆（`ChatSession`：system + 历史 + 轮次截断）
+- [x] 全双工对话（barge-in：开口即打断播报，`VadEvent` 即时事件流）
+- [ ] 唤醒词（sherpa-onnx KeywordSpotter 接入）
+- [ ] 更多 provider（云端 ASR）与发布 Maven Central
