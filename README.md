@@ -297,3 +297,8 @@ public final class MyTtsEngine implements StreamingTtsEngine {
 - [x] 全双工对话（barge-in：开口即打断播报，`VadEvent` 即时事件流）
 - [ ] 唤醒词（sherpa-onnx KeywordSpotter 接入）
 - [ ] 更多 provider（云端 ASR）与发布 Maven Central
+
+## 许可证
+
+[Apache License 2.0](LICENSE)。第三方依赖许可：sherpa-onnx / opus-java / Spring（Apache-2.0）；
+jlayer（LGPL-2.1，仅 examples 使用，不进入发布库的依赖链）。
