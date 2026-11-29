@@ -207,6 +207,42 @@ java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
 （Edge TTS 的 MP3 不适用，装配时明确报错）；暂不支持 `conversation.item.create` 文本输入
 与输出 transcript 事件。
 
+### 7. xiaozhi-esp32 协议服务端：ESP32 硬件的本地 Java 后端
+
+[xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) 固件的 WebSocket 协议服务端——
+几十元的 ESP32 开发板刷 xiaozhi 固件、指向 Tela Fati，就是一个全本地 Java 后端的语音助手硬件
+（Opus 双向编解码、服务端 VAD、打断、多轮记忆全部生效）：
+
+```bash
+java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
+  --spring.main.web-application-type=servlet `
+  --tela.fati.xiaozhi.enabled=true `
+  --tela.fati.vad.model-path=<models>/silero_vad.onnx `
+  --tela.fati.asr.model-dir=<models>/streaming-zipformer-zh-14M `
+  --tela.fati.tts.model-path=<models>/vits-melo-tts-zh_en/model.onnx `
+  --tela.fati.tts.tokens-path=<models>/vits-melo-tts-zh_en/tokens.txt `
+  --tela.fati.tts.lexicon-path=<models>/vits-melo-tts-zh_en/lexicon.txt `
+  --tela.fati.ollama.model=qwen2.5:7b
+```
+
+设备侧把 WebSocket URL 配为 `ws://<host>:8080/xiaozhi/v1/`（社区固件均支持自定义服务器）。
+可选鉴权：`--tela.fati.xiaozhi.api-key=<token>`（校验设备握手 `Authorization` 头）。
+
+三种 listen 模式全部支持：
+
+| 模式 | 行为 | 打断 |
+| --- | --- | --- |
+| `manual`（按住说话） | listen start/stop 即语句边界，直连 ASR→LLM→TTS | `abort` 立即取消回答 |
+| `auto`（半双工） | 服务端 VAD 切句；设备播放期停止录音 | 设备唤醒词 `abort`（两阶段：先停发，用户再开口时 VAD 取消管线） |
+| `realtime`（全双工） | 服务端 VAD 切句；播放期上行不断 | **服务端 VAD 原生 barge-in**（需设备 AEC，xiaozhi 板载 AFE） |
+
+下行音频为 24kHz Opus 60ms 帧，按 55ms 节奏逐帧下发（匹配 ESP32 播放缓冲）；
+`stt` 文本与 `llm` 情感（启发式）同步下发供设备屏幕显示。
+
+**v1 限制**：与 Realtime 服务端共享单会话守卫（同一时刻仅一条语音会话，两个端点不可同时占用）；
+无 OTA/激活 HTTP 端点（设备需直接配 WS URL）；无 `tts sentence_start` 与 MCP 物联网；
+`llm` 情感为基于用户话语的启发式（精确的回答情感需管线暴露文本流）。
+
 ## 在你的项目中使用
 
 import BOM（统一管理全部模块与 Spring Boot 依赖版本）：
@@ -351,6 +387,7 @@ public final class MyTtsEngine implements StreamingTtsEngine {
 - [x] 多轮对话记忆（`ChatSession`：system + 历史 + 轮次截断）
 - [x] 全双工对话（barge-in：开口即打断播报，`VadEvent` 即时事件流）
 - [x] OpenAI Realtime API 兼容服务端（`/v1/realtime`，本地引擎驱动，协议兼容 OpenAI）
+- [x] xiaozhi-esp32 协议服务端（`/xiaozhi/v1/`，ESP32 硬件的本地 Java 后端，Opus 双向 + 三种 listen 模式）
 - [ ] 唤醒词（sherpa-onnx KeywordSpotter 接入）
 - [ ] 更多 provider（云端 ASR）与发布 Maven Central
 

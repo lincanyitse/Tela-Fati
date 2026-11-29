@@ -1,9 +1,9 @@
 # Tela Fati 示例配置
 #
 # 默认以非 Web 模式运行(各 demo 跑完即退出);
-# 启动 OpenAI Realtime 兼容服务端时加:
-#   --spring.main.web-application-type=servlet --tela.fati.realtime.enabled=true
-# 并配好 tela.fati.vad/asr/tts/ollama(见 README)
+# 启动 OpenAI Realtime 兼容服务端:--spring.main.web-application-type=servlet --tela.fati.realtime.enabled=true
+# 启动 xiaozhi-esp32 协议服务端:  --spring.main.web-application-type=servlet --tela.fati.xiaozhi.enabled=true
+# 均需在 tela.fati.vad/asr/tts/ollama 配好引擎(见 README)
 spring:
   main:
     web-application-type: none
