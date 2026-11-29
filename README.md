@@ -239,6 +239,19 @@ java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
 下行音频为 24kHz Opus 60ms 帧，按 55ms 节奏逐帧下发（匹配 ESP32 播放缓冲）；
 `stt` 文本与 `llm` 情感（启发式）同步下发供设备屏幕显示。
 
+**服务端唤醒词（realtime 模式）**：配置 KWS 模型后，设备进入 realtime 监听时服务端先守门——
+语音只过唤醒词检测、不触发识别，命中后才进入对话；对话静默超时自动回到待唤醒。
+
+```bash
+--tela.fati.xiaozhi.wake-word.model-dir=<models>/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile
+--tela.fati.xiaozhi.wake-word.keywords-file=<path>/keywords.txt   # 缺省用模型目录的 keywords.txt
+--tela.fati.xiaozhi.wake-word.session-timeout-seconds=30
+```
+
+唤醒词格式为音素序列 + `@显示文本`，例如 `x iǎo ài t óng x ué @小爱同学`
+（音素取自模型 `tokens.txt`）。中文 KWS 模型下载：
+[sherpa-onnx kws-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models)。
+
 **v1 限制**：与 Realtime 服务端共享单会话守卫（同一时刻仅一条语音会话，两个端点不可同时占用）；
 无 OTA/激活 HTTP 端点（设备需直接配 WS URL）；无 `tts sentence_start` 与 MCP 物联网；
 `llm` 情感为基于用户话语的启发式（精确的回答情感需管线暴露文本流）。
@@ -388,7 +401,7 @@ public final class MyTtsEngine implements StreamingTtsEngine {
 - [x] 全双工对话（barge-in：开口即打断播报，`VadEvent` 即时事件流）
 - [x] OpenAI Realtime API 兼容服务端（`/v1/realtime`，本地引擎驱动，协议兼容 OpenAI）
 - [x] xiaozhi-esp32 协议服务端（`/xiaozhi/v1/`，ESP32 硬件的本地 Java 后端，Opus 双向 + 三种 listen 模式）
-- [ ] 唤醒词（sherpa-onnx KeywordSpotter 接入）
+- [x] 服务端唤醒词（sherpa-onnx KeywordSpotter，xiaozhi realtime 模式守门 + 静默超时）
 - [ ] 更多 provider（云端 ASR）与发布 Maven Central
 
 ## 许可证

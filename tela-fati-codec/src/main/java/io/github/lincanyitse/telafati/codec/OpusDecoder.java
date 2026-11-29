@@ -69,8 +69,8 @@ public final class OpusDecoder implements AudioDecoder {
         });
     }
 
-    /** 解码单个 Opus 包为 PCM16（小端）。 */
-    public byte[] decodePacket(byte[] packet) {
+    /** 解码单个 Opus 包为 PCM16（小端）。libopus 句柄不可并发使用，故串行化。 */
+    public synchronized byte[] decodePacket(byte[] packet) {
         ShortBuffer out = ByteBuffer.allocateDirect(MAX_FRAME_SAMPLES * 2)
                 .order(java.nio.ByteOrder.nativeOrder()).asShortBuffer();
         int samples = Opus.INSTANCE.opus_decode(handle, packet, packet.length, out, MAX_FRAME_SAMPLES, 0);
@@ -99,7 +99,12 @@ public final class OpusDecoder implements AudioDecoder {
 
     @Override
     public void close() {
-        running = false;
-        Opus.INSTANCE.opus_decoder_destroy(handle);
+        synchronized (this) {
+            if (!running) {
+                return;
+            }
+            running = false;
+            Opus.INSTANCE.opus_decoder_destroy(handle);
+        }
     }
 }

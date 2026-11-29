@@ -12,7 +12,6 @@ import io.github.lincanyitse.telafati.audio.SpeechSegment;
 import io.github.lincanyitse.telafati.event.TelaFatiEvent;
 import io.github.lincanyitse.telafati.event.TranscriptEvent;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Objects;
 import java.util.concurrent.Flow;
@@ -34,13 +33,10 @@ public final class SherpaStreamingAsrEngine implements StreamingAsrEngine {
      */
     public SherpaStreamingAsrEngine(String modelDir, int sampleRate) {
         Path dir = Path.of(Objects.requireNonNull(modelDir, "modelDir must not be null"));
-        String encoder = requireFile(dir, "encoder.int8.onnx", "encoder-epoch-99-avg-1.int8.onnx",
-                "encoder.onnx", "encoder-epoch-99-avg-1.onnx");
-        String decoder = requireFile(dir, "decoder.int8.onnx", "decoder-epoch-99-avg-1.int8.onnx",
-                "decoder.onnx", "decoder-epoch-99-avg-1.onnx");
-        String joiner = requireFile(dir, "joiner.int8.onnx", "joiner-epoch-99-avg-1.int8.onnx",
-                "joiner.onnx", "joiner-epoch-99-avg-1.onnx");
-        String tokens = requireFile(dir, "tokens.txt");
+        String encoder = ModelFiles.requireModel(dir, "encoder");
+        String decoder = ModelFiles.requireModel(dir, "decoder");
+        String joiner = ModelFiles.requireModel(dir, "joiner");
+        String tokens = ModelFiles.requireText(dir, "tokens.txt");
 
         OnlineTransducerModelConfig transducer = OnlineTransducerModelConfig.builder()
                 .setEncoder(encoder)
@@ -64,17 +60,6 @@ public final class SherpaStreamingAsrEngine implements StreamingAsrEngine {
                 .setDecodingMethod("greedy_search")
                 .build();
         this.recognizer = new OnlineRecognizer(config);
-    }
-
-    private static String requireFile(Path dir, String... candidates) {
-        for (String name : candidates) {
-            Path file = dir.resolve(name);
-            if (Files.isRegularFile(file) && file.toFile().length() > 1024) {
-                return file.toString();
-            }
-        }
-        throw new IllegalArgumentException("模型目录 " + dir + " 中缺少 "
-                + String.join(" / ", candidates));
     }
 
     @Override

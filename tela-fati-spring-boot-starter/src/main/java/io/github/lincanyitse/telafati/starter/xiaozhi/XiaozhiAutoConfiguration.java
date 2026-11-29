@@ -43,7 +43,13 @@ public class XiaozhiAutoConfiguration implements WebSocketConfigurer {
         }
         String apiKey = properties.getXiaozhi().getApiKey();
         this.handler = new XiaozhiWebSocketHandler(vad, asr, llm, tts,
-                tts.outputSampleRate(), apiKey == null || apiKey.isEmpty() ? null : apiKey, guard);
+                tts.outputSampleRate(), apiKey == null || apiKey.isEmpty() ? null : apiKey,
+                properties.getXiaozhi().getWakeWord(), guard);
+        if (!properties.getXiaozhi().getWakeWord().getModelDir().isEmpty()) {
+            org.slf4j.LoggerFactory.getLogger(XiaozhiAutoConfiguration.class)
+                    .info("xiaozhi 服务端唤醒词已启用(realtime 模式): {}",
+                            properties.getXiaozhi().getWakeWord().getModelDir());
+        }
     }
 
     @Override

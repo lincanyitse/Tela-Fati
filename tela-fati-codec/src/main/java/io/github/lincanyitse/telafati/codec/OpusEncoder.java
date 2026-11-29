@@ -115,7 +115,8 @@ public final class OpusEncoder implements AudioEncoder {
         });
     }
 
-    private byte[] encodeFrame(byte[] pcm16Le) {
+    /** 编码单帧;libopus 句柄不可并发使用(打断/多回答场景下调用方可能多线程),故串行化。 */
+    private synchronized byte[] encodeFrame(byte[] pcm16Le) {
         short[] samples = new short[pcm16Le.length / 2];
         for (int i = 0; i < samples.length; i++) {
             samples[i] = (short) ((pcm16Le[i * 2] & 0xFF) | (pcm16Le[i * 2 + 1] << 8));
@@ -146,7 +147,12 @@ public final class OpusEncoder implements AudioEncoder {
 
     @Override
     public void close() {
-        running = false;
-        Opus.INSTANCE.opus_encoder_destroy(handle);
+        synchronized (this) {
+            if (!running) {
+                return;
+            }
+            running = false;
+            Opus.INSTANCE.opus_encoder_destroy(handle);
+        }
     }
 }

@@ -232,6 +232,8 @@ public class TelaFatiProperties {
         private boolean enabled = false;
         /** 可选 Bearer 鉴权(校验设备 Authorization 头);为空不校验 */
         private String apiKey = "";
+        /** 服务端唤醒词(realtime 模式) */
+        private WakeWord wakeWord = new WakeWord();
 
         public boolean isEnabled() {
             return enabled;
@@ -247,6 +249,47 @@ public class TelaFatiProperties {
 
         public void setApiKey(String apiKey) {
             this.apiKey = apiKey;
+        }
+
+        public WakeWord getWakeWord() {
+            return wakeWord;
+        }
+
+        public void setWakeWord(WakeWord wakeWord) {
+            this.wakeWord = wakeWord;
+        }
+    }
+
+    public static class WakeWord {
+        /** sherpa-onnx KWS 模型目录;配置即启用服务端唤醒(realtime 模式) */
+        private String modelDir = "";
+        /** 唤醒词定义文件(音素 @文本,每行一条);缺省 modelDir/keywords.txt */
+        private String keywordsFile = "";
+        /** 对话静默超时(秒),超时回到待唤醒状态 */
+        private int sessionTimeoutSeconds = 30;
+
+        public String getModelDir() {
+            return modelDir;
+        }
+
+        public void setModelDir(String modelDir) {
+            this.modelDir = modelDir;
+        }
+
+        public String getKeywordsFile() {
+            return keywordsFile;
+        }
+
+        public void setKeywordsFile(String keywordsFile) {
+            this.keywordsFile = keywordsFile;
+        }
+
+        public int getSessionTimeoutSeconds() {
+            return sessionTimeoutSeconds;
+        }
+
+        public void setSessionTimeoutSeconds(int sessionTimeoutSeconds) {
+            this.sessionTimeoutSeconds = sessionTimeoutSeconds;
         }
     }
 
