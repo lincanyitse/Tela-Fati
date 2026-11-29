@@ -55,8 +55,17 @@ public final class VoicePipeline {
                 .subscribe(new SegmentToResponse(subscriber, textListener));
     }
 
-    /** 双工回调。 */
-    public record Callbacks(Consumer<String> onUserText, Runnable onBargeIn) {
+    /**
+     * 双工回调。onSpeechStart/onSpeechEnd 每次语音活动边缘都触发;
+     * onResponseStart/onResponseEnd 标记一次回答的生命周期(打断也会触发 End)。
+     */
+    public record Callbacks(Consumer<String> onUserText, Runnable onBargeIn,
+                            Runnable onSpeechStart, Runnable onSpeechEnd,
+                            Runnable onResponseStart, Runnable onResponseEnd) {
+
+        public Callbacks(Consumer<String> onUserText, Runnable onBargeIn) {
+            this(onUserText, onBargeIn, null, null, null, null);
+        }
     }
 
     /**
@@ -69,10 +78,8 @@ public final class VoicePipeline {
         Objects.requireNonNull(callbacks, "callbacks must not be null");
         Consumer<String> textListener = callbacks.onUserText() == null ? text -> {
         } : callbacks.onUserText();
-        Runnable bargeIn = callbacks.onBargeIn() == null ? () -> {
-        } : callbacks.onBargeIn();
         return subscriber -> vad.detectEvents(micFrames)
-                .subscribe(new DuplexSession(subscriber, textListener, bargeIn));
+                .subscribe(new DuplexSession(subscriber, textListener, callbacks));
     }
 
     /** 双工会话：SPEECH_START 触发打断，SPEECH_SEGMENT 触发识别与回答。 */
@@ -80,17 +87,23 @@ public final class VoicePipeline {
 
         private final Flow.Subscriber<? super byte[]> downstream;
         private final Consumer<String> onUserText;
-        private final Runnable onBargeIn;
+        private final Callbacks callbacks;
         private volatile boolean responding;
         private volatile Flow.Subscription responseSubscription;
         private boolean vadEnded;
         private boolean terminated;
 
         DuplexSession(Flow.Subscriber<? super byte[]> downstream,
-                      Consumer<String> onUserText, Runnable onBargeIn) {
+                      Consumer<String> onUserText, Callbacks callbacks) {
             this.downstream = downstream;
             this.onUserText = onUserText;
-            this.onBargeIn = onBargeIn;
+            this.callbacks = callbacks;
+        }
+
+        private static void run(Runnable hook) {
+            if (hook != null) {
+                hook.run();
+            }
         }
 
         @Override
@@ -117,15 +130,18 @@ public final class VoicePipeline {
         public void onNext(VadEvent event) {
             switch (event.type()) {
                 case SPEECH_START -> {
+                    run(callbacks.onSpeechStart());
                     if (responding) {
                         responding = false;
                         Flow.Subscription current = responseSubscription;
                         if (current != null) {
                             current.cancel();
                         }
-                        onBargeIn.run();
+                        run(callbacks.onBargeIn());
+                        run(callbacks.onResponseEnd());
                     }
                 }
+                case SPEECH_END -> run(callbacks.onSpeechEnd());
                 case SPEECH_SEGMENT -> {
                     if (!responding) {
                         startResponse(event.segment());
@@ -145,6 +161,7 @@ public final class VoicePipeline {
                 maybeComplete();
                 return;
             }
+            run(callbacks.onResponseStart());
             Flow.Publisher<byte[]> audio = chatSession != null
                     ? respondPipeline.speak(text, chatSession)
                     : respondPipeline.speak(text);
@@ -199,6 +216,7 @@ public final class VoicePipeline {
             public void onComplete() {
                 responding = false;
                 responseSubscription = null;
+                run(callbacks.onResponseEnd());
                 maybeComplete();
             }
         }

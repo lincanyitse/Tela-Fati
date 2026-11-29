@@ -23,6 +23,9 @@ public class TelaFatiProperties {
     /** ASR 模型配置 */
     private Asr asr = new Asr();
 
+    /** OpenAI Realtime 兼容服务端配置 */
+    private Realtime realtime = new Realtime();
+
     public Ollama getOllama() {
         return ollama;
     }
@@ -61,6 +64,14 @@ public class TelaFatiProperties {
 
     public void setAsr(Asr asr) {
         this.asr = asr;
+    }
+
+    public Realtime getRealtime() {
+        return realtime;
+    }
+
+    public void setRealtime(Realtime realtime) {
+        this.realtime = realtime;
     }
 
     public static class Ollama {
@@ -179,6 +190,29 @@ public class TelaFatiProperties {
 
         public void setVoice(String voice) {
             this.voice = voice;
+        }
+    }
+
+    public static class Realtime {
+        /** 是否启用 /v1/realtime WebSocket 端点(需四引擎齐备) */
+        private boolean enabled = false;
+        /** 可选 Bearer 鉴权;为空不校验 */
+        private String apiKey = "";
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey;
         }
     }
 
