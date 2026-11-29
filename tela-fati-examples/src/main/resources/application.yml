@@ -1,5 +1,13 @@
 # Tela Fati 示例配置
 #
+# 默认以非 Web 模式运行(各 demo 跑完即退出);
+# 启动 OpenAI Realtime 兼容服务端时加:
+#   --spring.main.web-application-type=servlet --tela.fati.realtime.enabled=true
+# 并配好 tela.fati.vad/asr/tts/ollama(见 README)
+spring:
+  main:
+    web-application-type: none
+#
 # VAD → ASR 闭环 Demo：置 true 并配置模型目录与 WAV 后，启动即运行一次识别
 # 模型目录结构：
 #   <models>/

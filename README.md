@@ -152,6 +152,35 @@ java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
 
 TTS 换云端 Edge TTS（无需 vits 模型）：加 `--tela.fati.demo.voice.tts=edge`（MP3 经内置解码播放）。
 
+### 6. OpenAI Realtime 兼容服务端：协议兼容 OpenAI，实现全本地
+
+把 Tela Fati 变成 **OpenAI Realtime API 的自托管替代**：任何 realtime 兼容客户端
+（OpenAI SDK、第三方语音应用）连接 `ws://<host>:8080/v1/realtime`，说标准 Realtime 协议，
+背后是本地 VAD → ASR → LLM → TTS 管线（服务端 VAD、打断、多轮记忆全部生效）：
+
+```bash
+java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
+  --spring.main.web-application-type=servlet `
+  --tela.fati.realtime.enabled=true `
+  --tela.fati.vad.model-path=<models>/silero_vad.onnx `
+  --tela.fati.asr.model-dir=<models>/streaming-zipformer-zh-14M `
+  --tela.fati.tts.model-path=<models>/vits-melo-tts-zh_en/model.onnx `
+  --tela.fati.tts.tokens-path=<models>/vits-melo-tts-zh_en/tokens.txt `
+  --tela.fati.tts.lexicon-path=<models>/vits-melo-tts-zh_en/lexicon.txt `
+  --tela.fati.ollama.model=qwen2.5:7b
+```
+
+协议映射（GA 形状）：`session.update`(instructions→系统提示)、`input_audio_buffer.append`
+(PCM16 24kHz，自动重采样进管线)、`response.cancel`；服务端回 `session.created/updated`、
+`input_audio_buffer.speech_started/stopped`、`conversation.item.input_audio_transcription.completed`、
+`response.created/output_audio.delta/response.done`(打断时 status=cancelled)、`error`。
+
+可选鉴权：`--tela.fati.realtime.api-key=<key>`（客户端需带 `Authorization: Bearer <key>`）。
+
+**v1 限制**：单并发会话（VAD 引擎单订阅，多路需引擎池化）；TTS 须 PCM16 输出
+（Edge TTS 的 MP3 不适用，装配时明确报错）；暂不支持 `conversation.item.create` 文本输入
+与输出 transcript 事件。
+
 ## 在你的项目中使用
 
 import BOM（统一管理全部模块与 Spring Boot 依赖版本）：
@@ -295,6 +324,7 @@ public final class MyTtsEngine implements StreamingTtsEngine {
 - [x] OpenAI 兼容云端 LLM（API Key 透传，DeepSeek/通义/Kimi 等即配即用）
 - [x] 多轮对话记忆（`ChatSession`：system + 历史 + 轮次截断）
 - [x] 全双工对话（barge-in：开口即打断播报，`VadEvent` 即时事件流）
+- [x] OpenAI Realtime API 兼容服务端（`/v1/realtime`，本地引擎驱动，协议兼容 OpenAI）
 - [ ] 唤醒词（sherpa-onnx KeywordSpotter 接入）
 - [ ] 更多 provider（云端 ASR）与发布 Maven Central
 

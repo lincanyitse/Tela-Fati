@@ -31,6 +31,11 @@
             <groupId>io.github.lincanyitse</groupId>
             <artifactId>tela-fati-spring-boot-starter</artifactId>
         </dependency>
+        <!-- Realtime 服务端演示:/v1/realtime WebSocket(默认 web-application-type=none 不启动) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-websocket</artifactId>
+        </dependency>
         <dependency>
             <groupId>io.github.lincanyitse</groupId>
             <artifactId>tela-fati-local</artifactId>
