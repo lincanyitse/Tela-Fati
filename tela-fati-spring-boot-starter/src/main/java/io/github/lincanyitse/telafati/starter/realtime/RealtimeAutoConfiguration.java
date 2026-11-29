@@ -2,8 +2,6 @@ package io.github.lincanyitse.telafati.starter.realtime;
 
 import io.github.lincanyitse.telafati.asr.AsrEngine;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
-import io.github.lincanyitse.telafati.local.EdgeTtsEngine;
-import io.github.lincanyitse.telafati.local.SherpaTtsEngine;
 import io.github.lincanyitse.telafati.starter.TelaFatiProperties;
 import io.github.lincanyitse.telafati.tts.StreamingTtsEngine;
 import io.github.lincanyitse.telafati.vad.StreamingVadEngine;
@@ -36,15 +34,15 @@ public class RealtimeAutoConfiguration implements WebSocketConfigurer {
     public RealtimeAutoConfiguration(StreamingVadEngine vad, AsrEngine asr,
                                      StreamingLlmEngine llm, StreamingTtsEngine tts,
                                      TelaFatiProperties properties) {
-        if (tts instanceof EdgeTtsEngine) {
+        if (!"pcm16".equalsIgnoreCase(tts.outputEncoding())) {
             throw new IllegalStateException(
-                    "realtime 服务端需要 PCM16 输出的 TTS;Edge TTS 输出 MP3 不适用,"
-                            + "请使用 tela.fati.tts.provider=local 或自定义 PCM TTS");
+                    "realtime 服务端需要 PCM16 输出的 TTS,当前引擎 " + tts.name()
+                            + " 输出 " + tts.outputEncoding()
+                            + ";请使用 tela.fati.tts.provider=local 或自定义 PCM TTS");
         }
-        int ttsSampleRate = tts instanceof SherpaTtsEngine sherpa ? sherpa.sampleRate() : 24000;
         String apiKey = properties.getRealtime().getApiKey();
         this.handler = new RealtimeWebSocketHandler(vad, asr, llm, tts,
-                ttsSampleRate, apiKey == null || apiKey.isEmpty() ? null : apiKey, "tela-fati");
+                tts.outputSampleRate(), apiKey == null || apiKey.isEmpty() ? null : apiKey, "tela-fati");
     }
 
     @Override

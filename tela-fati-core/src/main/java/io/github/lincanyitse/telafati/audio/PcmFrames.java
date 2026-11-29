@@ -13,6 +13,15 @@ public final class PcmFrames {
     }
 
     /**
+     * 拼接两段 PCM 字节。
+     */
+    public static byte[] concat(byte[] a, byte[] b) {
+        byte[] out = Arrays.copyOf(a, a.length + b.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
+    }
+
+    /**
      * 把整段 PCM 切成定长帧；尾部不足一帧的余数丢弃。
      *
      * @param pcm       PCM16 字节

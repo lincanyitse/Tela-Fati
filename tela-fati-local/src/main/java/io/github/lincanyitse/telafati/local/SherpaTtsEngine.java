@@ -56,6 +56,11 @@ public final class SherpaTtsEngine implements StreamingTtsEngine {
     }
 
     @Override
+    public int outputSampleRate() {
+        return sampleRate();
+    }
+
+    @Override
     public byte[] synthesize(String text, Map<String, Object> options) {
         GeneratedAudio audio = tts.generate(text, speaker(options), speed(options));
         return Pcm16.fromFloats(audio.getSamples());

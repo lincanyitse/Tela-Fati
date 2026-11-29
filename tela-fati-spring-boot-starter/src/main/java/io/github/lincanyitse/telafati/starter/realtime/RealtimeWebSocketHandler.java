@@ -1,5 +1,6 @@
 package io.github.lincanyitse.telafati.starter.realtime;
 
+import io.github.lincanyitse.telafati.asr.AsrEngine;
 import io.github.lincanyitse.telafati.audio.PcmFrames;
 import io.github.lincanyitse.telafati.audio.PcmResampler;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
@@ -14,7 +15,10 @@ import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Flow;
 import java.util.concurrent.SubmissionPublisher;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -31,7 +35,7 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
     private static final int ENGINE_RATE = 16000;
 
     private final StreamingVadEngine vad;
-    private final io.github.lincanyitse.telafati.asr.AsrEngine asr;
+    private final AsrEngine asr;
     private final StreamingLlmEngine llm;
     private final StreamingTtsEngine tts;
     private final int ttsSampleRate;
@@ -39,8 +43,7 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
     private final String modelName;
     private final AtomicBoolean sessionActive = new AtomicBoolean(false);
 
-    public RealtimeWebSocketHandler(StreamingVadEngine vad,
-                                    io.github.lincanyitse.telafati.asr.AsrEngine asr,
+    public RealtimeWebSocketHandler(StreamingVadEngine vad, AsrEngine asr,
                                     StreamingLlmEngine llm, StreamingTtsEngine tts,
                                     int ttsSampleRate, String apiKey, String modelName) {
         this.vad = vad;
@@ -70,8 +73,7 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
         }
         Connection connection = new Connection(session);
         session.getAttributes().put("tela-connection", connection);
-        send(session, RealtimeServerProtocol.sessionCreated(
-                RealtimeServerProtocol.newId("sess"), modelName));
+        send(session, RealtimeServerProtocol.sessionCreated(connection.sessionId, modelName));
         log.info("realtime 会话建立: {}", session.getId());
     }
 
@@ -84,17 +86,17 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
         RealtimeServerProtocol.ClientEvent event =
                 RealtimeServerProtocol.parseClientEvent(message.getPayload());
         if (event instanceof RealtimeServerProtocol.ClientEvent.SessionUpdate update) {
-            connection.instructions = update.instructions();
-            send(session, RealtimeServerProtocol.sessionUpdated(connection.sessionId));
+            if (update.instructions() != null) {
+                connection.chat.setSystemPrompt(update.instructions());
+            }
+            connection.sendEvent(RealtimeServerProtocol.sessionUpdated(connection.sessionId));
         } else if (event instanceof RealtimeServerProtocol.ClientEvent.AudioAppend append) {
             connection.onAudio(append.pcm24k());
         } else if (event instanceof RealtimeServerProtocol.ClientEvent.ResponseCancel) {
-            String responseId = connection.currentResponseId == null
-                    ? RealtimeServerProtocol.newId("resp") : connection.currentResponseId;
-            send(session, RealtimeServerProtocol.responseDone(responseId, "cancelled"));
+            connection.finishResponse("cancelled");
         } else if (event instanceof RealtimeServerProtocol.ClientEvent.Unknown unknown) {
             log.debug("忽略未识别事件: {}", unknown.type());
-            send(session, RealtimeServerProtocol.error("unknown_event",
+            connection.sendEvent(RealtimeServerProtocol.error("unknown_event",
                     "未识别事件: " + unknown.type()));
         }
     }
@@ -103,9 +105,10 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
         Connection connection = (Connection) session.getAttributes().get("tela-connection");
         if (connection != null) {
+            // 仅持有会话守卫的连接才复位(被拒的第二连接不得释放守卫)
             connection.close();
+            sessionActive.set(false);
         }
-        sessionActive.set(false);
         log.info("realtime 会话结束: {} ({})", session.getId(), status);
     }
 
@@ -126,49 +129,34 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
 
         private final WebSocketSession session;
         private final String sessionId = RealtimeServerProtocol.newId("sess");
-        private final SubmissionPublisher<byte[]> mic = new SubmissionPublisher<>();
-        private volatile String instructions;
+        private final ChatSession chat;
+        private final ExecutorService executor;
+        private final SubmissionPublisher<byte[]> mic;
         private volatile String currentResponseId;
-        private volatile boolean pipelineStarted;
         private volatile Flow.Subscription downstream;
         private byte[] pendingPcm24k = new byte[0];
 
         Connection(WebSocketSession session) {
             this.session = session;
-        }
-
-        /** 首帧音频到达时按当前 instructions 建管线(session.update 应在此之前)。 */
-        private synchronized void ensurePipeline() {
-            if (pipelineStarted) {
-                return;
-            }
-            pipelineStarted = true;
-            ChatSession chat = instructions == null || instructions.isEmpty()
-                    ? new ChatSession(llm)
-                    : new ChatSession(llm, instructions, ChatSession.DEFAULT_MAX_HISTORY_TURNS);
+            this.chat = new ChatSession(llm);
+            // 专用投递线程:ASR 转写会阻塞投递,避免拖垮 ForkJoinPool.commonPool
+            this.executor = Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "tela-realtime-" + session.getId());
+                thread.setDaemon(true);
+                return thread;
+            });
+            this.mic = new SubmissionPublisher<>(executor, 512);
             VoicePipeline voice = new VoicePipeline(vad, asr, llm, tts, chat);
             voice.listenAndRespond(mic, new VoicePipeline.Callbacks(
-                    text -> send(session, RealtimeServerProtocol.transcriptionCompleted(text)),
-                    () -> {
-                        String responseId = currentResponseId;
-                        if (responseId != null) {
-                            send(session, RealtimeServerProtocol.responseDone(responseId, "cancelled"));
-                            currentResponseId = null;
-                        }
-                    },
-                    () -> send(session, RealtimeServerProtocol.speechStarted()),
-                    () -> send(session, RealtimeServerProtocol.speechStopped()),
+                    text -> sendEvent(RealtimeServerProtocol.transcriptionCompleted(text)),
+                    () -> finishResponse("cancelled"),
+                    () -> sendEvent(RealtimeServerProtocol.speechStarted()),
+                    () -> sendEvent(RealtimeServerProtocol.speechStopped()),
                     () -> {
                         currentResponseId = RealtimeServerProtocol.newId("resp");
-                        send(session, RealtimeServerProtocol.responseCreated(currentResponseId));
+                        sendEvent(RealtimeServerProtocol.responseCreated(currentResponseId));
                     },
-                    () -> {
-                        String responseId = currentResponseId;
-                        if (responseId != null) {
-                            send(session, RealtimeServerProtocol.responseDone(responseId, "completed"));
-                            currentResponseId = null;
-                        }
-                    }))
+                    () -> finishResponse("completed")))
                     .subscribe(new Flow.Subscriber<>() {
                         @Override
                         public void onSubscribe(Flow.Subscription subscription) {
@@ -182,14 +170,15 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
                             if (responseId == null) {
                                 return;
                             }
-                            byte[] pcm24k = PcmResampler.resample(chunk, ttsSampleRate, PROTOCOL_RATE);
-                            send(session, RealtimeServerProtocol.audioDelta(responseId, pcm24k));
+                            byte[] pcm24k = ttsSampleRate == PROTOCOL_RATE ? chunk
+                                    : PcmResampler.resample(chunk, ttsSampleRate, PROTOCOL_RATE);
+                            sendEvent(RealtimeServerProtocol.audioDelta(responseId, pcm24k));
                         }
 
                         @Override
                         public void onError(Throwable throwable) {
                             log.warn("realtime 管线错误", throwable);
-                            send(session, RealtimeServerProtocol.error("pipeline_error",
+                            sendEvent(RealtimeServerProtocol.error("pipeline_error",
                                     String.valueOf(throwable.getMessage())));
                         }
 
@@ -200,16 +189,26 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
                     });
         }
 
+        private void sendEvent(String json) {
+            send(session, json);
+        }
+
+        private void finishResponse(String status) {
+            String responseId = currentResponseId;
+            if (responseId != null) {
+                currentResponseId = null;
+                sendEvent(RealtimeServerProtocol.responseDone(responseId, status));
+            }
+        }
+
         /** 24kHz 追加音频 → 16kHz → 20ms 帧推入 VAD(跨包余量缓存)。 */
         synchronized void onAudio(byte[] pcm24k) {
-            ensurePipeline();
             byte[] merged = pendingPcm24k.length == 0 ? pcm24k
-                    : concat(pendingPcm24k, pcm24k);
+                    : PcmFrames.concat(pendingPcm24k, pcm24k);
             // 24kHz 20ms = 960B,须成帧重采样避免采样错位
             List<byte[]> frames24k = PcmFrames.split(merged, 960);
             int consumed = frames24k.size() * 960;
-            pendingPcm24k = new byte[merged.length - consumed];
-            System.arraycopy(merged, consumed, pendingPcm24k, 0, pendingPcm24k.length);
+            pendingPcm24k = Arrays.copyOfRange(merged, consumed, merged.length);
             for (byte[] frame24k : frames24k) {
                 mic.submit(PcmResampler.resample(frame24k, PROTOCOL_RATE, ENGINE_RATE));
             }
@@ -221,13 +220,7 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
             if (subscription != null) {
                 subscription.cancel();
             }
-        }
-
-        private byte[] concat(byte[] a, byte[] b) {
-            byte[] out = new byte[a.length + b.length];
-            System.arraycopy(a, 0, out, 0, a.length);
-            System.arraycopy(b, 0, out, a.length, b.length);
-            return out;
+            executor.shutdown();
         }
     }
 }

@@ -4,6 +4,7 @@ import com.k2fsa.sherpa.onnx.SileroVadModelConfig;
 import com.k2fsa.sherpa.onnx.Vad;
 import com.k2fsa.sherpa.onnx.VadModelConfig;
 import io.github.lincanyitse.telafati.audio.Pcm16;
+import io.github.lincanyitse.telafati.audio.PcmFrames;
 import io.github.lincanyitse.telafati.audio.SpeechSegment;
 import io.github.lincanyitse.telafati.event.VadEvent;
 import io.github.lincanyitse.telafati.vad.StreamingVadEngine;
@@ -110,7 +111,7 @@ public final class SherpaVadEngine implements StreamingVadEngine {
 
         @Override
         public void onNext(byte[] frame) {
-            byte[] merged = pending.length == 0 ? frame : concat(pending, frame);
+            byte[] merged = pending.length == 0 ? frame : PcmFrames.concat(pending, frame);
             int windowBytes = frameBytes();
             int offset = 0;
             while (merged.length - offset >= windowBytes) {
@@ -134,12 +135,6 @@ public final class SherpaVadEngine implements StreamingVadEngine {
             vad.flush();
             drainReadySegments(downstream);
             downstream.onComplete();
-        }
-
-        private byte[] concat(byte[] a, byte[] b) {
-            byte[] out = Arrays.copyOf(a, a.length + b.length);
-            System.arraycopy(b, 0, out, a.length, b.length);
-            return out;
         }
     }
 
@@ -192,7 +187,7 @@ public final class SherpaVadEngine implements StreamingVadEngine {
 
         @Override
         public void onNext(byte[] frame) {
-            byte[] merged = pending.length == 0 ? frame : concat(pending, frame);
+            byte[] merged = pending.length == 0 ? frame : PcmFrames.concat(pending, frame);
             int windowBytes = frameBytes();
             int offset = 0;
             while (merged.length - offset >= windowBytes) {
@@ -224,12 +219,6 @@ public final class SherpaVadEngine implements StreamingVadEngine {
             vad.flush();
             drainEventSegments(downstream);
             downstream.onComplete();
-        }
-
-        private byte[] concat(byte[] a, byte[] b) {
-            byte[] out = Arrays.copyOf(a, a.length + b.length);
-            System.arraycopy(b, 0, out, a.length, b.length);
-            return out;
         }
     }
 }

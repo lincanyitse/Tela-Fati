@@ -101,11 +101,12 @@ public class VoiceChatDemoRunner implements CommandLineRunner {
 
             if ("wav".equals(inputMode)) {
                 runRound(voice, wavFrames(), tts);
-            } else if (tts instanceof SherpaTtsEngine sherpa) {
-                runDuplex(voice, sherpa.sampleRate());
+            } else if ("pcm16".equalsIgnoreCase(tts.outputEncoding())) {
+                runDuplex(voice, tts.outputSampleRate());
             } else {
-                log.error("麦克风打断模式需要本地 sherpa TTS(PCM16 流式播放);"
-                        + "Edge TTS 输出 MP3 无法边收边播,请改用 --tela.fati.demo.voice.tts=sherpa");
+                log.error("麦克风打断模式需要 PCM16 输出的 TTS(流式播放);"
+                        + "当前引擎 {} 输出 {},请改用 --tela.fati.demo.voice.tts=sherpa",
+                        tts.name(), tts.outputEncoding());
             }
         }
     }
@@ -219,18 +220,18 @@ public class VoiceChatDemoRunner implements CommandLineRunner {
     }
 
     private void handleOutput(byte[] audio, StreamingTtsEngine tts) throws Exception {
-        if (tts instanceof SherpaTtsEngine sherpa) {
+        if ("pcm16".equalsIgnoreCase(tts.outputEncoding())) {
             if (play) {
-                try (SpeakerOutput speaker = SpeakerOutput.open(sherpa.sampleRate())) {
+                try (SpeakerOutput speaker = SpeakerOutput.open(tts.outputSampleRate())) {
                     speaker.play(audio);
                 }
             } else {
                 Path out = Path.of(output);
-                WavWriter.write(out, audio, sherpa.sampleRate());
+                WavWriter.write(out, audio, tts.outputSampleRate());
                 log.info("已写出 {}", out.toAbsolutePath());
             }
         } else {
-            // Edge TTS 输出 MP3
+            // MP3 输出(如 Edge TTS)
             if (play) {
                 Mp3Decoder.PcmAudio decoded = Mp3Decoder.decode(audio);
                 try (SpeakerOutput speaker = SpeakerOutput.open(decoded.sampleRate())) {

@@ -324,6 +324,16 @@ public final class EdgeTtsEngine implements StreamingTtsEngine {
     }
 
     @Override
+    public String outputEncoding() {
+        return "mp3";
+    }
+
+    @Override
+    public int outputSampleRate() {
+        return 24000;
+    }
+
+    @Override
     public String name() {
         return "edge-tts";
     }

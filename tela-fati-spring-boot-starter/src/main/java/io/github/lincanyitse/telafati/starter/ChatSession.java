@@ -22,7 +22,7 @@ public final class ChatSession {
     public static final int DEFAULT_MAX_HISTORY_TURNS = 10;
 
     private final StreamingLlmEngine llm;
-    private final String systemPrompt;
+    private volatile String systemPrompt;
     private final int maxHistoryTurns;
     private final List<Map<String, String>> history = new ArrayList<>();
 
@@ -56,6 +56,11 @@ public final class ChatSession {
     /** 当前历史快照（不含 system）。 */
     public synchronized List<Map<String, String>> history() {
         return List.copyOf(history);
+    }
+
+    /** 运行时更新系统提示（如 Realtime 的 session.update），下一轮生效。 */
+    public void setSystemPrompt(String systemPrompt) {
+        this.systemPrompt = systemPrompt;
     }
 
     private synchronized Map<String, Object> turnOptions() {

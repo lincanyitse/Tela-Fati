@@ -2,6 +2,7 @@ package io.github.lincanyitse.telafati.codec;
 
 import club.minnced.opus.util.OpusLibrary;
 import com.sun.jna.ptr.PointerByReference;
+import io.github.lincanyitse.telafati.audio.PcmFrames;
 import tomp2p.opuswrapper.Opus;
 
 import java.io.IOException;
@@ -71,7 +72,7 @@ public final class OpusEncoder implements AudioEncoder {
 
             @Override
             public void onNext(byte[] frame) {
-                byte[] merged = pending.length == 0 ? frame : concat(pending, frame);
+                byte[] merged = pending.length == 0 ? frame : PcmFrames.concat(pending, frame);
                 int offset = 0;
                 while (merged.length - offset >= frameBytes()) {
                     subscriber.onNext(encodeFrame(Arrays.copyOfRange(merged, offset, offset + frameBytes())));
@@ -92,12 +93,6 @@ public final class OpusEncoder implements AudioEncoder {
                     subscriber.onNext(encodeFrame(padded));
                 }
                 subscriber.onComplete();
-            }
-
-            private byte[] concat(byte[] a, byte[] b) {
-                byte[] out = Arrays.copyOf(a, a.length + b.length);
-                System.arraycopy(b, 0, out, a.length, b.length);
-                return out;
             }
         });
     }
