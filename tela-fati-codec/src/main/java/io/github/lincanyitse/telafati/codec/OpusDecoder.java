@@ -28,6 +28,7 @@ public final class OpusDecoder implements AudioDecoder {
     private static final int MAX_FRAME_SAMPLES = 120 * 48;
 
     private final PointerByReference handle;
+    private final ShortBuffer decodeBuffer;
     private volatile boolean running = true;
 
     /**
@@ -40,6 +41,9 @@ public final class OpusDecoder implements AudioDecoder {
         if (error.get(0) != Opus.OPUS_OK) {
             throw new IllegalStateException("opus_decoder_create 失败: " + error.get(0));
         }
+        // 单个 Opus 包最长 120ms;复用 direct 缓冲避免每帧分配
+        this.decodeBuffer = ByteBuffer.allocateDirect(MAX_FRAME_SAMPLES * 2)
+                .order(java.nio.ByteOrder.nativeOrder()).asShortBuffer();
     }
 
     @Override
@@ -71,8 +75,8 @@ public final class OpusDecoder implements AudioDecoder {
 
     /** 解码单个 Opus 包为 PCM16（小端）。libopus 句柄不可并发使用，故串行化。 */
     public synchronized byte[] decodePacket(byte[] packet) {
-        ShortBuffer out = ByteBuffer.allocateDirect(MAX_FRAME_SAMPLES * 2)
-                .order(java.nio.ByteOrder.nativeOrder()).asShortBuffer();
+        ShortBuffer out = decodeBuffer;
+        out.clear();
         int samples = Opus.INSTANCE.opus_decode(handle, packet, packet.length, out, MAX_FRAME_SAMPLES, 0);
         if (samples < 0) {
             throw new IllegalStateException("opus_decode 失败: " + samples);

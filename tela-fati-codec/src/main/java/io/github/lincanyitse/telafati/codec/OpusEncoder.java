@@ -33,6 +33,8 @@ public final class OpusEncoder implements AudioEncoder {
     private final int sampleRate;
     private final int channels;
     private final int frameSize;
+    private final ShortBuffer pcmBuffer;
+    private final ByteBuffer packetBuffer;
     private volatile boolean running = true;
 
     /**
@@ -64,6 +66,9 @@ public final class OpusEncoder implements AudioEncoder {
             throw new IllegalStateException("opus_encoder_create 失败: " + error.get(0));
         }
         Opus.INSTANCE.opus_encoder_ctl(handle, Opus.OPUS_SET_BITRATE_REQUEST, bitrate);
+        this.pcmBuffer = ByteBuffer.allocateDirect(frameSize * channels * 2)
+                .order(java.nio.ByteOrder.nativeOrder()).asShortBuffer();
+        this.packetBuffer = ByteBuffer.allocateDirect(MAX_PACKET_BYTES);
     }
 
     /** 单帧字节数（帧时长 × 采样率 × 声道 × 2）。 */
@@ -117,14 +122,15 @@ public final class OpusEncoder implements AudioEncoder {
 
     /** 编码单帧;libopus 句柄不可并发使用(打断/多回答场景下调用方可能多线程),故串行化。 */
     private synchronized byte[] encodeFrame(byte[] pcm16Le) {
-        short[] samples = new short[pcm16Le.length / 2];
-        for (int i = 0; i < samples.length; i++) {
-            samples[i] = (short) ((pcm16Le[i * 2] & 0xFF) | (pcm16Le[i * 2 + 1] << 8));
+        // 复用 direct 缓冲:下行每 60ms 一帧,热路径避免每次分配
+        ShortBuffer pcm = pcmBuffer;
+        pcm.clear();
+        for (int i = 0; i < frameSize * channels; i++) {
+            pcm.put((short) ((pcm16Le[i * 2] & 0xFF) | (pcm16Le[i * 2 + 1] << 8)));
         }
-        ShortBuffer pcm = ByteBuffer.allocateDirect(samples.length * 2)
-                .order(java.nio.ByteOrder.nativeOrder()).asShortBuffer();
-        pcm.put(samples).flip();
-        ByteBuffer packet = ByteBuffer.allocateDirect(MAX_PACKET_BYTES);
+        pcm.flip();
+        ByteBuffer packet = packetBuffer;
+        packet.clear();
         int written = Opus.INSTANCE.opus_encode(handle, pcm, frameSize, packet, MAX_PACKET_BYTES);
         if (written < 0) {
             throw new IllegalStateException("opus_encode 失败: " + written);

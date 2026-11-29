@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class XiaozhiProtocolTest {
 
@@ -77,21 +76,22 @@ class XiaozhiProtocolTest {
         assertEquals("tts", tts.path("type").asText());
         assertEquals("start", tts.path("state").asText());
 
-        JsonNode llm = MAPPER.readTree(
-                XiaozhiProtocol.llm("sess_1", new XiaozhiProtocol.Emotion("happy", "😀")));
+        JsonNode llm = MAPPER.readTree(XiaozhiProtocol.llm("sess_1", "happy"));
         assertEquals("happy", llm.path("emotion").asText());
         assertEquals("😀", llm.path("text").asText());
     }
 
     @Test
-    void guessesEmotionByKeywords() {
-        assertEquals("happy", XiaozhiProtocol.guessEmotion("哈哈你太棒了").name());
-        assertEquals("sad", XiaozhiProtocol.guessEmotion("我有点难过").name());
-        assertEquals("angry", XiaozhiProtocol.guessEmotion("气死我了").name());
-        assertEquals("loving", XiaozhiProtocol.guessEmotion("谢谢你").name());
-        assertEquals("neutral", XiaozhiProtocol.guessEmotion("今天天气怎么样").name());
-        assertEquals("neutral", XiaozhiProtocol.guessEmotion(null).name());
-        assertTrue(XiaozhiProtocol.guessEmotion("好困啊").emoji().length() > 0);
+    void emotionResolverUsesKeywordHeuristic() {
+        io.github.lincanyitse.telafati.starter.EmotionResolver resolver =
+                io.github.lincanyitse.telafati.starter.EmotionResolver.keywordHeuristic();
+        assertEquals("happy", resolver.resolve("哈哈你太棒了"));
+        assertEquals("sad", resolver.resolve("我有点难过"));
+        assertEquals("angry", resolver.resolve("气死我了"));
+        assertEquals("loving", resolver.resolve("谢谢你"));
+        assertEquals("neutral", resolver.resolve("今天天气怎么样"));
+        assertEquals("neutral", resolver.resolve(null));
+        assertEquals("sleepy", resolver.resolve("好困啊"));
         assertNull(XiaozhiProtocol.parseDeviceEvent("{\"type\":\"listen\"}")
                 instanceof XiaozhiProtocol.DeviceEvent.Listen l ? l.text() : "x");
     }

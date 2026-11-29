@@ -10,6 +10,7 @@ import io.github.lincanyitse.telafati.examples.support.WavWriter;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
 import io.github.lincanyitse.telafati.local.EdgeTtsEngine;
 import io.github.lincanyitse.telafati.local.OllamaLlmEngine;
+import io.github.lincanyitse.telafati.local.ModelFiles;
 import io.github.lincanyitse.telafati.local.SherpaAsrEngine;
 import io.github.lincanyitse.telafati.local.SherpaStreamingAsrEngine;
 import io.github.lincanyitse.telafati.local.SherpaTtsEngine;
@@ -248,11 +249,8 @@ public class VoiceChatDemoRunner implements CommandLineRunner {
     private AsrEngine createAsr() {
         if ("offline".equals(asrProvider)) {
             Path dir = Path.of(modelsDir, "sense-voice");
-            Path int8 = dir.resolve("model.int8.onnx");
-            Path asrModel = Files.isRegularFile(int8) && int8.toFile().length() > 1024
-                    ? int8 : dir.resolve("model.onnx");
-            return new SherpaAsrEngine(asrModel.toString(),
-                    dir.resolve("tokens.txt").toString(), SAMPLE_RATE);
+            return new SherpaAsrEngine(ModelFiles.requireModel(dir, "model"),
+                    ModelFiles.requireText(dir, "tokens.txt"), SAMPLE_RATE);
         }
         return new SherpaStreamingAsrEngine(
                 Path.of(modelsDir, "streaming-zipformer-zh-14M").toString(), SAMPLE_RATE);

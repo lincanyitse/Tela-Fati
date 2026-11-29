@@ -86,11 +86,10 @@ public class TelaFatiAutoConfiguration {
                     + " && !''.equals('${tela.fati.asr.model-dir:}')")
     public AsrEngine telaFatiOfflineAsrEngine(TelaFatiProperties properties) {
         java.nio.file.Path dir = java.nio.file.Path.of(properties.getAsr().getModelDir());
-        java.nio.file.Path model = dir.resolve("model.onnx");
-        if (!java.nio.file.Files.isRegularFile(model)) {
-            model = dir.resolve("model.int8.onnx");
-        }
-        return new SherpaAsrEngine(model.toString(), dir.resolve("tokens.txt").toString(), 16000);
+        return new SherpaAsrEngine(
+                io.github.lincanyitse.telafati.local.ModelFiles.requireModel(dir, "model"),
+                io.github.lincanyitse.telafati.local.ModelFiles.requireText(dir, "tokens.txt"),
+                16000);
     }
 
     @Bean
@@ -104,6 +103,12 @@ public class TelaFatiAutoConfiguration {
     @ConditionalOnMissingBean
     public EngineSessionGuard telaFatiEngineSessionGuard() {
         return new EngineSessionGuard();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public EmotionResolver telaFatiEmotionResolver() {
+        return EmotionResolver.keywordHeuristic();
     }
 
     @Bean

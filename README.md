@@ -243,10 +243,13 @@ java -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar `
 语音只过唤醒词检测、不触发识别，命中后才进入对话；对话静默超时自动回到待唤醒。
 
 ```bash
---tela.fati.xiaozhi.wake-word.model-dir=<models>/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile
---tela.fati.xiaozhi.wake-word.keywords-file=<path>/keywords.txt   # 缺省用模型目录的 keywords.txt
---tela.fati.xiaozhi.wake-word.session-timeout-seconds=30
+--tela.fati.wake-word.model-dir=<models>/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile
+--tela.fati.wake-word.keywords-file=<path>/keywords.txt   # 缺省用模型目录的 keywords.txt
+--tela.fati.wake-word.session-timeout-seconds=30
 ```
+
+（唤醒词守卫为通用组件，仅 xiaozhi 的 realtime 模式接入；`llm` 情感由可替换的
+`EmotionResolver` 提供，默认关键词共情，可注入自定义 Bean 换成 LLM 判别。）
 
 唤醒词格式为音素序列 + `@显示文本`，例如 `x iǎo ài t óng x ué @小爱同学`
 （音素取自模型 `tokens.txt`）。中文 KWS 模型下载：

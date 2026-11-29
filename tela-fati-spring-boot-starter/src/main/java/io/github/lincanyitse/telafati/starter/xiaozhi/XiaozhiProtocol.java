@@ -91,56 +91,25 @@ public final class XiaozhiProtocol {
     }
 
     /** 情感下发：设备切换表情。 */
-    public static String llm(String sessionId, Emotion emotion) {
+    public static String llm(String sessionId, String emotion) {
         Map<String, Object> message = base("llm", sessionId);
-        message.put("emotion", emotion.name());
-        message.put("text", emotion.emoji());
+        message.put("emotion", emotion);
+        message.put("text", emojiOf(emotion));
         return encode(message);
     }
 
-    /** 情感（设备表情），name 取 xiaozhi 固件支持的表情名。 */
-    public record Emotion(String name, String emoji) {
-    }
-
-    /**
-     * v1 启发式情感推断：基于用户话语的关键词共情镜像（无 LLM 调用）。
-     * 精确的回答文本情感需管线暴露文本流，见 README 限制。
-     */
-    public static Emotion guessEmotion(String userText) {
-        if (userText == null) {
-            return new Emotion("neutral", "🙂");
-        }
-        if (containsAny(userText, "哈哈", "开心", "太好了", "棒", "高兴", "笑话")) {
-            return new Emotion("happy", "😀");
-        }
-        if (containsAny(userText, "难过", "伤心", "哭", "委屈", "失落")) {
-            return new Emotion("sad", "😢");
-        }
-        if (containsAny(userText, "生气", "气死", "烦死", "讨厌")) {
-            return new Emotion("angry", "😠");
-        }
-        if (containsAny(userText, "害怕", "吓人", "恐怖", "怕")) {
-            return new Emotion("scared", "😨");
-        }
-        if (containsAny(userText, "惊讶", "哇", "竟然", "居然")) {
-            return new Emotion("surprised", "😮");
-        }
-        if (containsAny(userText, "累", "困", "想睡")) {
-            return new Emotion("sleepy", "😪");
-        }
-        if (containsAny(userText, "谢谢", "感谢", "爱你")) {
-            return new Emotion("loving", "😘");
-        }
-        return new Emotion("neutral", "🙂");
-    }
-
-    private static boolean containsAny(String text, String... keywords) {
-        for (String keyword : keywords) {
-            if (text.contains(keyword)) {
-                return true;
-            }
-        }
-        return false;
+    /** 情感对应的表情字符（设备屏幕显示）。 */
+    private static String emojiOf(String emotion) {
+        return switch (emotion) {
+            case "happy" -> "😀";
+            case "sad" -> "😢";
+            case "angry" -> "😠";
+            case "scared" -> "😨";
+            case "surprised" -> "😮";
+            case "sleepy" -> "😪";
+            case "loving" -> "😘";
+            default -> "🙂";
+        };
     }
 
     private static Map<String, Object> base(String type, String sessionId) {

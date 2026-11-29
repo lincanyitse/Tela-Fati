@@ -29,6 +29,9 @@ public class TelaFatiProperties {
     /** xiaozhi-esp32 协议服务端配置 */
     private Xiaozhi xiaozhi = new Xiaozhi();
 
+    /** 服务端唤醒词配置（xiaozhi realtime 模式守门等） */
+    private WakeWord wakeWord = new WakeWord();
+
     public Ollama getOllama() {
         return ollama;
     }
@@ -83,6 +86,14 @@ public class TelaFatiProperties {
 
     public void setXiaozhi(Xiaozhi xiaozhi) {
         this.xiaozhi = xiaozhi;
+    }
+
+    public WakeWord getWakeWord() {
+        return wakeWord;
+    }
+
+    public void setWakeWord(WakeWord wakeWord) {
+        this.wakeWord = wakeWord;
     }
 
     public static class Ollama {
@@ -232,8 +243,6 @@ public class TelaFatiProperties {
         private boolean enabled = false;
         /** 可选 Bearer 鉴权(校验设备 Authorization 头);为空不校验 */
         private String apiKey = "";
-        /** 服务端唤醒词(realtime 模式) */
-        private WakeWord wakeWord = new WakeWord();
 
         public boolean isEnabled() {
             return enabled;
@@ -249,14 +258,6 @@ public class TelaFatiProperties {
 
         public void setApiKey(String apiKey) {
             this.apiKey = apiKey;
-        }
-
-        public WakeWord getWakeWord() {
-            return wakeWord;
-        }
-
-        public void setWakeWord(WakeWord wakeWord) {
-            this.wakeWord = wakeWord;
         }
     }
 

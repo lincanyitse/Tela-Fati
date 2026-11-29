@@ -6,12 +6,13 @@ import io.github.lincanyitse.telafati.audio.SpeechSegment;
 import io.github.lincanyitse.telafati.codec.OpusDecoder;
 import io.github.lincanyitse.telafati.codec.OpusEncoder;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
-import io.github.lincanyitse.telafati.local.SherpaKeywordSpotter;
 import io.github.lincanyitse.telafati.starter.ChatSession;
+import io.github.lincanyitse.telafati.starter.EmotionResolver;
 import io.github.lincanyitse.telafati.starter.EngineSessionGuard;
 import io.github.lincanyitse.telafati.starter.TelaFatiPipeline;
 import io.github.lincanyitse.telafati.starter.TelaFatiProperties;
 import io.github.lincanyitse.telafati.starter.VoicePipeline;
+import io.github.lincanyitse.telafati.starter.WakeWordGate;
 import io.github.lincanyitse.telafati.tts.StreamingTtsEngine;
 import io.github.lincanyitse.telafati.vad.StreamingVadEngine;
 import org.slf4j.Logger;
@@ -55,11 +56,13 @@ public class XiaozhiWebSocketHandler extends AbstractWebSocketHandler {
     private final String apiKey;
     private final EngineSessionGuard guard;
     private final TelaFatiProperties.WakeWord wakeWord;
+    private final EmotionResolver emotionResolver;
 
     public XiaozhiWebSocketHandler(StreamingVadEngine vad, AsrEngine asr,
                                    StreamingLlmEngine llm, StreamingTtsEngine tts,
                                    int ttsSampleRate, String apiKey,
-                                   TelaFatiProperties.WakeWord wakeWord, EngineSessionGuard guard) {
+                                   TelaFatiProperties.WakeWord wakeWord,
+                                   EmotionResolver emotionResolver, EngineSessionGuard guard) {
         this.vad = vad;
         this.asr = asr;
         this.llm = llm;
@@ -67,11 +70,21 @@ public class XiaozhiWebSocketHandler extends AbstractWebSocketHandler {
         this.ttsSampleRate = ttsSampleRate;
         this.apiKey = apiKey;
         this.wakeWord = wakeWord;
+        this.emotionResolver = emotionResolver;
         this.guard = guard;
     }
 
-    private boolean wakeWordEnabled() {
-        return wakeWord != null && wakeWord.getModelDir() != null && !wakeWord.getModelDir().isEmpty();
+    private static void sendWs(WebSocketSession session, Object message) {
+        try {
+            synchronized (session) {
+                if (session.isOpen()) {
+                    session.sendMessage(message instanceof String text
+                            ? new TextMessage(text) : new BinaryMessage((byte[]) message));
+                }
+            }
+        } catch (Exception e) {
+            log.warn("发送 xiaozhi 消息失败: {}", e.getMessage());
+        }
     }
 
     @Override
@@ -134,20 +147,16 @@ public class XiaozhiWebSocketHandler extends AbstractWebSocketHandler {
     }
 
     private void send(WebSocketSession session, Object message) {
-        try {
-            synchronized (session) {
-                if (session.isOpen()) {
-                    session.sendMessage(message instanceof String text
-                            ? new TextMessage(text) : new BinaryMessage((byte[]) message));
-                }
-            }
-        } catch (Exception e) {
-            log.warn("发送 xiaozhi 消息失败: {}", e.getMessage());
-        }
+        sendWs(session, message);
     }
 
     /** 单条连接的状态与管线。 */
     private final class Connection {
+
+        /** listen 模式：manual=按键边界，auto=半双工 VAD，realtime=全双工 VAD。 */
+        private enum Mode {
+            MANUAL, AUTO, REALTIME
+        }
 
         private final WebSocketSession session;
         private final String sessionId = "sess_" + java.util.UUID.randomUUID()
@@ -160,50 +169,25 @@ public class XiaozhiWebSocketHandler extends AbstractWebSocketHandler {
         private final SubmissionPublisher<byte[]> mic = new SubmissionPublisher<>(micExecutor, 512);
         private final ByteArrayOutputStream manualBuffer = new ByteArrayOutputStream();
 
-        private volatile boolean manualMode;
-        private volatile boolean realtimeMode;
+        private volatile Mode mode = Mode.AUTO;
         private volatile boolean manualCollecting;
         private volatile boolean vadStarted;
-        private final SherpaKeywordSpotter spotter;
-        private final java.util.concurrent.ScheduledExecutorService watchdog;
-        private volatile boolean awaitingWake;
-        private volatile long lastDialogActivity;
+        private final WakeWordGate wakeGate;
         private volatile boolean responding;
         private volatile boolean aborted;
         private volatile String lastUserText = "";
         private volatile SubmissionPublisher<byte[]> pcmOut;
-        private Flow.Subscription vadDownstream;
-        private Flow.Subscription manualSpeak;
+        private volatile Flow.Subscription answerSubscription;
 
         Connection(WebSocketSession session) {
             this.session = session;
-            if (wakeWordEnabled()) {
-                this.spotter = new SherpaKeywordSpotter(
-                        wakeWord.getModelDir(),
-                        wakeWord.getKeywordsFile().isEmpty() ? null : wakeWord.getKeywordsFile(),
-                        DEVICE_RATE);
-                this.watchdog = Executors.newSingleThreadScheduledExecutor(runnable -> {
-                    Thread thread = new Thread(runnable, "tela-xiaozhi-watchdog-" + session.getId());
-                    thread.setDaemon(true);
-                    return thread;
-                });
-                this.watchdog.scheduleAtFixedRate(this::checkWakeTimeout, 2, 2,
-                        java.util.concurrent.TimeUnit.SECONDS);
-            } else {
-                this.spotter = null;
-                this.watchdog = null;
-            }
-        }
-
-        /** 对话静默超时 → 回待唤醒(realtime + 唤醒词启用时)。 */
-        private void checkWakeTimeout() {
-            if (!awaitingWake && !responding && realtimeMode && spotter != null
-                    && System.currentTimeMillis() - lastDialogActivity
-                    > wakeWord.getSessionTimeoutSeconds() * 1000L) {
-                awaitingWake = true;
-                spotter.reset();
-                log.info("xiaozhi 静默超时,回待唤醒: {}", session.getId());
-            }
+            // 服务端唤醒仅在 realtime(全双工)模式有意义
+            this.wakeGate = new WakeWordGate(
+                    wakeWord.getModelDir(),
+                    wakeWord.getKeywordsFile(),
+                    DEVICE_RATE,
+                    wakeWord.getSessionTimeoutSeconds(),
+                    hit -> log.info("xiaozhi 服务端唤醒: {} ({})", hit, session.getId()));
         }
 
         private ExecutorService daemonExecutor(String name) {
@@ -221,18 +205,18 @@ public class XiaozhiWebSocketHandler extends AbstractWebSocketHandler {
         void onListen(XiaozhiProtocol.DeviceEvent.Listen listen) {
             switch (listen.state()) {
                 case "start", "detect" -> {
-                    manualMode = "manual".equals(listen.mode());
-                    realtimeMode = "realtime".equals(listen.mode());
-                    if (manualMode) {
+                    mode = switch (listen.mode()) {
+                        case "manual" -> Mode.MANUAL;
+                        case "realtime" -> Mode.REALTIME;
+                        default -> Mode.AUTO;
+                    };
+                    if (mode == Mode.MANUAL) {
                         manualCollecting = true;
                         manualBuffer.reset();
                     } else {
                         ensureVadPipeline();
-                        if (spotter != null && realtimeMode) {
-                            // 服务端唤醒:进入待唤醒,语音先过 KWS
-                            awaitingWake = true;
-                            lastDialogActivity = System.currentTimeMillis();
-                            spotter.reset();
+                        if (mode == Mode.REALTIME) {
+                            wakeGate.arm();
                         }
                     }
                 }
@@ -256,15 +240,9 @@ public class XiaozhiWebSocketHandler extends AbstractWebSocketHandler {
             }
             if (manualCollecting) {
                 manualBuffer.write(pcm, 0, pcm.length);
-            } else if (!manualMode) {
-                if (awaitingWake) {
-                    // 待唤醒:语音只过 KWS,命中才进入对话(唤醒词音频本身不入识别)
-                    String hit = spotter.accept(pcm);
-                    if (hit != null) {
-                        awaitingWake = false;
-                        lastDialogActivity = System.currentTimeMillis();
-                        log.info("xiaozhi 服务端唤醒: {} ({})", hit, session.getId());
-                    }
+            } else if (mode != Mode.MANUAL) {
+                // 服务端唤醒仅 realtime(全双工);auto 无门直接进管线
+                if (mode == Mode.REALTIME && !wakeGate.accept(pcm)) {
                     return;
                 }
                 ensureVadPipeline();
@@ -287,9 +265,9 @@ public class XiaozhiWebSocketHandler extends AbstractWebSocketHandler {
             }
             lastUserText = text;
             sendText(XiaozhiProtocol.stt(sessionId, text));
+            wakeGate.setConversing(true);
             beginResponse();
-            manualSpeak = null;
-            textPipeline.speak(text, chat).subscribe(new AudioForwarder(false));
+            textPipeline.speak(text, chat).subscribe(new AudioForwarder());
         }
 
         /** auto/realtime:连续音频流经 VoicePipeline 双工(VAD 切句 + barge-in)。 */
@@ -299,11 +277,10 @@ public class XiaozhiWebSocketHandler extends AbstractWebSocketHandler {
             }
             vadStarted = true;
             VoicePipeline voice = new VoicePipeline(vad, asr, llm, tts, chat);
-            vadDownstream = null;
             voice.listenAndRespond(mic, new VoicePipeline.Callbacks(
                     text -> {
                         lastUserText = text;
-                        lastDialogActivity = System.currentTimeMillis();
+                        wakeGate.touch();
                         sendText(XiaozhiProtocol.stt(sessionId, text));
                     },
                     () -> {
@@ -313,14 +290,14 @@ public class XiaozhiWebSocketHandler extends AbstractWebSocketHandler {
                     },
                     null, null,
                     () -> {
-                        lastDialogActivity = System.currentTimeMillis();
+                        wakeGate.setConversing(true);
                         beginResponse();
                     },
                     () -> {
-                        lastDialogActivity = System.currentTimeMillis();
+                        wakeGate.setConversing(false);
                         endResponse();
                     }))
-                    .subscribe(new AudioForwarder(true));
+                    .subscribe(new AudioForwarder());
         }
 
         void onAbort() {
@@ -328,9 +305,9 @@ public class XiaozhiWebSocketHandler extends AbstractWebSocketHandler {
                 return;
             }
             aborted = true;
-            Flow.Subscription speak = manualSpeak;
-            if (speak != null) {
-                speak.cancel();
+            Flow.Subscription answer = answerSubscription;
+            if (answer != null) {
+                answer.cancel();
             }
             endResponse();
             sendTtsStop();
@@ -341,7 +318,7 @@ public class XiaozhiWebSocketHandler extends AbstractWebSocketHandler {
             closeOutChain();          // 打断遗留的旧链先收掉(其编码线程可能还在 pacing)
             responding = true;
             aborted = false;
-            sendText(XiaozhiProtocol.llm(sessionId, XiaozhiProtocol.guessEmotion(lastUserText)));
+            sendText(XiaozhiProtocol.llm(sessionId, emotionResolver.resolve(lastUserText)));
             sendText(XiaozhiProtocol.tts(sessionId, "start"));
             SubmissionPublisher<byte[]> out = new SubmissionPublisher<>(senderExecutor, 64);
             pcmOut = out;
@@ -404,19 +381,13 @@ public class XiaozhiWebSocketHandler extends AbstractWebSocketHandler {
         /** TTS 音频块(PCM16 原生采样率)→ 重采样 24k → 本回答的 Opus 链。 */
         private final class AudioForwarder implements Flow.Subscriber<byte[]> {
 
-            private final boolean vadPath;
-
-            AudioForwarder(boolean vadPath) {
-                this.vadPath = vadPath;
-            }
-
             @Override
             public void onSubscribe(Flow.Subscription subscription) {
-                if (vadPath) {
-                    vadDownstream = subscription;
-                } else {
-                    manualSpeak = subscription;
+                Flow.Subscription previous = answerSubscription;
+                if (previous != null) {
+                    previous.cancel();   // 新回答接管,旧订阅作废
                 }
+                answerSubscription = subscription;
                 subscription.request(Long.MAX_VALUE);
             }
 
@@ -448,20 +419,13 @@ public class XiaozhiWebSocketHandler extends AbstractWebSocketHandler {
 
         void close() {
             mic.close();
-            if (vadDownstream != null) {
-                vadDownstream.cancel();
-            }
-            if (manualSpeak != null) {
-                manualSpeak.cancel();
+            Flow.Subscription answer = answerSubscription;
+            if (answer != null) {
+                answer.cancel();
             }
             endResponse();
             decoder.close();
-            if (spotter != null) {
-                spotter.close();
-            }
-            if (watchdog != null) {
-                watchdog.shutdown();
-            }
+            wakeGate.close();
             micExecutor.shutdown();
             senderExecutor.shutdown();
         }

@@ -2,10 +2,13 @@ package io.github.lincanyitse.telafati.starter.xiaozhi;
 
 import io.github.lincanyitse.telafati.asr.AsrEngine;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
+import io.github.lincanyitse.telafati.starter.EmotionResolver;
 import io.github.lincanyitse.telafati.starter.EngineSessionGuard;
 import io.github.lincanyitse.telafati.starter.TelaFatiProperties;
 import io.github.lincanyitse.telafati.tts.StreamingTtsEngine;
 import io.github.lincanyitse.telafati.vad.StreamingVadEngine;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -30,11 +33,14 @@ import org.springframework.web.socket.handler.AbstractWebSocketHandler;
 @EnableWebSocket
 public class XiaozhiAutoConfiguration implements WebSocketConfigurer {
 
+    private static final Logger log = LoggerFactory.getLogger(XiaozhiAutoConfiguration.class);
+
     private final XiaozhiWebSocketHandler handler;
 
     public XiaozhiAutoConfiguration(StreamingVadEngine vad, AsrEngine asr,
                                     StreamingLlmEngine llm, StreamingTtsEngine tts,
-                                    TelaFatiProperties properties, EngineSessionGuard guard) {
+                                    TelaFatiProperties properties, EngineSessionGuard guard,
+                                    EmotionResolver emotionResolver) {
         if (!"pcm16".equalsIgnoreCase(tts.outputEncoding())) {
             throw new IllegalStateException(
                     "xiaozhi 服务端需要 PCM16 输出的 TTS,当前引擎 " + tts.name()
@@ -44,11 +50,10 @@ public class XiaozhiAutoConfiguration implements WebSocketConfigurer {
         String apiKey = properties.getXiaozhi().getApiKey();
         this.handler = new XiaozhiWebSocketHandler(vad, asr, llm, tts,
                 tts.outputSampleRate(), apiKey == null || apiKey.isEmpty() ? null : apiKey,
-                properties.getXiaozhi().getWakeWord(), guard);
-        if (!properties.getXiaozhi().getWakeWord().getModelDir().isEmpty()) {
-            org.slf4j.LoggerFactory.getLogger(XiaozhiAutoConfiguration.class)
-                    .info("xiaozhi 服务端唤醒词已启用(realtime 模式): {}",
-                            properties.getXiaozhi().getWakeWord().getModelDir());
+                properties.getWakeWord(), emotionResolver, guard);
+        if (!properties.getWakeWord().getModelDir().isEmpty()) {
+            log.info("xiaozhi 服务端唤醒词已启用(realtime 模式): {}",
+                    properties.getWakeWord().getModelDir());
         }
     }
 
