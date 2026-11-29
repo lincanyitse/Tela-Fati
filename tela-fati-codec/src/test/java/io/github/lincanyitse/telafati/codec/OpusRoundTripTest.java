@@ -26,8 +26,27 @@ class OpusRoundTripTest {
     }
 
     @Test
-    void encodeDecodeRoundTrip() {
-        byte[] pcm = sinePcm(440, 1.0);
+    void frameDurationOverloadProduces60msFrames() {
+        // xiaozhi 设备协议:24kHz 60ms 帧 = 2880 字节
+        try (OpusEncoder encoder = new OpusEncoder(24000, 1, 24000, 60);
+             OpusDecoder decoder = new OpusDecoder(24000, 1)) {
+            assertEquals(60, encoder.frameDurationMs());
+            assertEquals(2880, encoder.frameBytes());
+            byte[] pcm = new byte[24000 * 2];   // 1 秒,整段喂入由编码器内部切帧
+            List<byte[]> packets = FlowCollectors.collectList(
+                    encoder.encode(FlowPublishers.fromIterable(List.of(pcm))));
+            // 1s / 60ms = 16 整帧 + 余量补零 1 帧
+            assertEquals(17, packets.size());
+            List<byte[]> frames = FlowCollectors.collectList(
+                    decoder.decode(FlowPublishers.fromIterable(packets)));
+            int decodedSamples = frames.stream().mapToInt(f -> f.length / 2).sum();
+            assertTrue(Math.abs(decodedSamples - 24000) < 24000 * 60 / 1000 * 4,
+                    "decoded=" + decodedSamples);
+        }
+    }
+
+    @Test
+    void encodeDecodeRoundTrip() {        byte[] pcm = sinePcm(440, 1.0);
         try (OpusEncoder encoder = new OpusEncoder(RATE, 1, 32000);
              OpusDecoder decoder = new OpusDecoder(RATE, 1)) {
             List<byte[]> packets = FlowCollectors.collectList(

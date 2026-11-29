@@ -36,14 +36,27 @@ public final class OpusEncoder implements AudioEncoder {
     private volatile boolean running = true;
 
     /**
+     * 20ms 帧（默认）。
+     *
      * @param sampleRate 采样率（Opus 支持 8000/12000/16000/24000/48000）
      * @param channels   声道数（1 或 2）
      * @param bitrate    目标码率（bps，语音建议 24000–48000）
      */
     public OpusEncoder(int sampleRate, int channels, int bitrate) {
+        this(sampleRate, channels, bitrate, 20);
+    }
+
+    /**
+     * @param frameDurationMs 帧时长（毫秒），Opus 合法值 2.5/5/10/20/40/60/80/100/120
+     *                        的整数毫秒（如 xiaozhi 设备用 60ms）
+     */
+    public OpusEncoder(int sampleRate, int channels, int bitrate, int frameDurationMs) {
+        if (frameDurationMs <= 0 || frameDurationMs > 120) {
+            throw new IllegalArgumentException("frameDurationMs 需在 1–120 之间: " + frameDurationMs);
+        }
         this.sampleRate = sampleRate;
         this.channels = channels;
-        this.frameSize = sampleRate * 20 / 1000;
+        this.frameSize = sampleRate * frameDurationMs / 1000;
         IntBuffer error = IntBuffer.allocate(1);
         this.handle = Opus.INSTANCE.opus_encoder_create(
                 sampleRate, channels, Opus.OPUS_APPLICATION_VOIP, error);
@@ -53,9 +66,14 @@ public final class OpusEncoder implements AudioEncoder {
         Opus.INSTANCE.opus_encoder_ctl(handle, Opus.OPUS_SET_BITRATE_REQUEST, bitrate);
     }
 
-    /** 单帧字节数（20ms × 采样率 × 声道 × 2）。 */
+    /** 单帧字节数（帧时长 × 采样率 × 声道 × 2）。 */
     public int frameBytes() {
         return frameSize * channels * 2;
+    }
+
+    /** 帧时长（毫秒）。 */
+    public int frameDurationMs() {
+        return frameSize * 1000 / sampleRate;
     }
 
     @Override

@@ -47,6 +47,11 @@
             <groupId>io.github.lincanyitse</groupId>
             <artifactId>tela-fati-tts</artifactId>
         </dependency>
+        <!-- xiaozhi 协议服务端的 Opus 编解码 -->
+        <dependency>
+            <groupId>io.github.lincanyitse</groupId>
+            <artifactId>tela-fati-codec</artifactId>
+        </dependency>
         <!-- local 提供默认引擎实现，optional：未引入时不强制传递 sherpa-onnx 等重依赖 -->
         <dependency>
             <groupId>io.github.lincanyitse</groupId>

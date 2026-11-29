@@ -69,7 +69,8 @@ public final class OpusDecoder implements AudioDecoder {
         });
     }
 
-    private byte[] decodePacket(byte[] packet) {
+    /** 解码单个 Opus 包为 PCM16（小端）。 */
+    public byte[] decodePacket(byte[] packet) {
         ShortBuffer out = ByteBuffer.allocateDirect(MAX_FRAME_SAMPLES * 2)
                 .order(java.nio.ByteOrder.nativeOrder()).asShortBuffer();
         int samples = Opus.INSTANCE.opus_decode(handle, packet, packet.length, out, MAX_FRAME_SAMPLES, 0);
