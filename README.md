@@ -1,12 +1,38 @@
+<div align="center">
+
 # Tela Fati
 
-可组合的 VAD / ASR / LLM / TTS 工具集（Java），provider 无关，二次开发友好。
+**可组合的 VAD / ASR / LLM / TTS 工具集（Java）**
+
+provider 无关 · 二次开发友好 · OpenAI Realtime 协议兼容
+
+[![build](https://github.com/lincanyitse/Tela-Fati/actions/workflows/build.yml/badge.svg)](https://github.com/lincanyitse/Tela-Fati/actions/workflows/build.yml)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Java](https://img.shields.io/badge/Java-17%2B-orange.svg)](https://openjdk.org/)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.3-6DB33F.svg)](https://spring.io/projects/spring-boot)
+
+</div>
+
+## 特性
 
 - **双接口 SPI**：每个能力都有非流式（`XxxEngine`）与流式（`StreamingXxxEngine`）接口，流式以 default 方法桥接非流式调用——离线引擎（如 SenseVoice）无需伪造流式，流式引擎自动获得阻塞调用
 - **零侵入编排**：`TelaFatiPipeline` 把 LLM 流式输出实时分句、逐句送 TTS 合成（边想边说），句级串行天然形成反压
 - **语音助手级体验**：`VoicePipeline` 全双工对话——用户开口即打断播报（barge-in）、`ChatSession` 多轮记忆
+- **OpenAI Realtime 兼容服务端**：`/v1/realtime` WebSocket 端点，协议兼容 OpenAI，实现全本地、可自托管
 - **provider 无关**：本地（sherpa-onnx / Ollama）与云端（Edge TTS / OpenAI 兼容 LLM）可自由组合
+- **全平台**：win / linux / macOS × x64 / arm64 native 自动选择，CI 三平台矩阵守护
 - **零额外 HTTP 依赖**：Ollama / OpenAI（SSE）与 Edge TTS（WebSocket）均基于 JDK 11+ `HttpClient` 实现
+
+## 目录
+
+- [引擎矩阵](#引擎矩阵)
+- [项目结构](#项目结构)
+- [技术栈](#技术栈)
+- [快速开始](#快速开始)
+- [在你的项目中使用](#在你的项目中使用)
+- [二次开发](#二次开发)
+- [路线图](#路线图)
+- [许可证](#许可证)
 
 ## 引擎矩阵
 
@@ -32,8 +58,8 @@ tela-fati
 ├── tela-fati-tts                      # 语音合成（TTS）能力抽象
 ├── tela-fati-codec                    # 音频编解码：Opus（libopus JNA）+ Ogg 封装
 ├── tela-fati-local                    # 引擎实现：sherpa-onnx ×3 / Ollama / Edge TTS
-├── tela-fati-spring-boot-starter      # 自动装配 + TelaFatiPipeline 编排
-└── tela-fati-examples                 # 可运行 Demo ×4，依赖 starter
+├── tela-fati-spring-boot-starter      # 自动装配 + Pipeline 编排 + Realtime 服务端
+└── tela-fati-examples                 # 可运行 Demo ×5 + Realtime 服务端入口
 ```
 
 ## 技术栈
