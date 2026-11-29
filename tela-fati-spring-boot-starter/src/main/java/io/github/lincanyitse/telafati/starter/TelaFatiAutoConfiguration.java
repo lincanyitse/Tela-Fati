@@ -102,6 +102,12 @@ public class TelaFatiAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
+    public EngineSessionGuard telaFatiEngineSessionGuard() {
+        return new EngineSessionGuard();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
     @ConditionalOnBean({StreamingVadEngine.class, AsrEngine.class,
             StreamingLlmEngine.class, StreamingTtsEngine.class})
     public VoicePipeline telaFatiVoicePipeline(StreamingVadEngine vad, AsrEngine asr,

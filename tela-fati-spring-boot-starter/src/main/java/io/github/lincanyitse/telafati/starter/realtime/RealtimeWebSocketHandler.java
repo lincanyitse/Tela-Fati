@@ -21,7 +21,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Flow;
 import java.util.concurrent.SubmissionPublisher;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * OpenAI Realtime API 兼容端点：一条 WS 连接 = 一条本地
@@ -41,11 +40,12 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
     private final int ttsSampleRate;
     private final String apiKey;
     private final String modelName;
-    private final AtomicBoolean sessionActive = new AtomicBoolean(false);
+    private final io.github.lincanyitse.telafati.starter.EngineSessionGuard guard;
 
     public RealtimeWebSocketHandler(StreamingVadEngine vad, AsrEngine asr,
                                     StreamingLlmEngine llm, StreamingTtsEngine tts,
-                                    int ttsSampleRate, String apiKey, String modelName) {
+                                    int ttsSampleRate, String apiKey, String modelName,
+                                    io.github.lincanyitse.telafati.starter.EngineSessionGuard guard) {
         this.vad = vad;
         this.asr = asr;
         this.llm = llm;
@@ -53,6 +53,7 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
         this.ttsSampleRate = ttsSampleRate;
         this.apiKey = apiKey;
         this.modelName = modelName;
+        this.guard = guard;
     }
 
     @Override
@@ -65,7 +66,7 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
                 return;
             }
         }
-        if (!sessionActive.compareAndSet(false, true)) {
+        if (!guard.tryAcquire()) {
             send(session, RealtimeServerProtocol.error("server_busy",
                     "v1 仅支持单并发会话,请稍后重试"));
             session.close(CloseStatus.SERVICE_OVERLOAD);
@@ -107,7 +108,7 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
         if (connection != null) {
             // 仅持有会话守卫的连接才复位(被拒的第二连接不得释放守卫)
             connection.close();
-            sessionActive.set(false);
+            guard.release();
         }
         log.info("realtime 会话结束: {} ({})", session.getId(), status);
     }

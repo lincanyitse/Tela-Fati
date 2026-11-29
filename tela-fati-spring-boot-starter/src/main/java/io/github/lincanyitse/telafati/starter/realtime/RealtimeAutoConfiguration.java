@@ -33,7 +33,8 @@ public class RealtimeAutoConfiguration implements WebSocketConfigurer {
 
     public RealtimeAutoConfiguration(StreamingVadEngine vad, AsrEngine asr,
                                      StreamingLlmEngine llm, StreamingTtsEngine tts,
-                                     TelaFatiProperties properties) {
+                                     TelaFatiProperties properties,
+                                     io.github.lincanyitse.telafati.starter.EngineSessionGuard guard) {
         if (!"pcm16".equalsIgnoreCase(tts.outputEncoding())) {
             throw new IllegalStateException(
                     "realtime 服务端需要 PCM16 输出的 TTS,当前引擎 " + tts.name()
@@ -42,7 +43,8 @@ public class RealtimeAutoConfiguration implements WebSocketConfigurer {
         }
         String apiKey = properties.getRealtime().getApiKey();
         this.handler = new RealtimeWebSocketHandler(vad, asr, llm, tts,
-                tts.outputSampleRate(), apiKey == null || apiKey.isEmpty() ? null : apiKey, "tela-fati");
+                tts.outputSampleRate(), apiKey == null || apiKey.isEmpty() ? null : apiKey,
+                "tela-fati", guard);
     }
 
     @Override

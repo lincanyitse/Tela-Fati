@@ -26,6 +26,9 @@ public class TelaFatiProperties {
     /** OpenAI Realtime 兼容服务端配置 */
     private Realtime realtime = new Realtime();
 
+    /** xiaozhi-esp32 协议服务端配置 */
+    private Xiaozhi xiaozhi = new Xiaozhi();
+
     public Ollama getOllama() {
         return ollama;
     }
@@ -72,6 +75,14 @@ public class TelaFatiProperties {
 
     public void setRealtime(Realtime realtime) {
         this.realtime = realtime;
+    }
+
+    public Xiaozhi getXiaozhi() {
+        return xiaozhi;
+    }
+
+    public void setXiaozhi(Xiaozhi xiaozhi) {
+        this.xiaozhi = xiaozhi;
     }
 
     public static class Ollama {
@@ -197,6 +208,29 @@ public class TelaFatiProperties {
         /** 是否启用 /v1/realtime WebSocket 端点(需四引擎齐备) */
         private boolean enabled = false;
         /** 可选 Bearer 鉴权;为空不校验 */
+        private String apiKey = "";
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getApiKey() {
+            return apiKey;
+        }
+
+        public void setApiKey(String apiKey) {
+            this.apiKey = apiKey;
+        }
+    }
+
+    public static class Xiaozhi {
+        /** 是否启用 /xiaozhi/v1/ WebSocket 端点(需四引擎齐备) */
+        private boolean enabled = false;
+        /** 可选 Bearer 鉴权(校验设备 Authorization 头);为空不校验 */
         private String apiKey = "";
 
         public boolean isEnabled() {
