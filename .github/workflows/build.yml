@@ -1,0 +1,43 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ windows-latest, ubuntu-latest, macos-latest ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Check docs links and conventions
+        shell: bash
+        run: bash scripts/check-docs.sh
+
+      - name: Build native C wrapper and run native C tests
+        shell: bash
+        run: bash scripts/build-native.sh
+
+      - name: Install sherpa-onnx jars (not on Maven Central)
+        shell: bash
+        run: bash scripts/install-sherpa-onnx.sh auto
+
+      - name: Build, test and enforce Spotless/Checkstyle gates
+        shell: bash
+        run: ./mvnw -B -ntp clean verify

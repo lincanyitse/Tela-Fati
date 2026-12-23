@@ -1,0 +1,23 @@
+# Tela Fati 示例配置
+# 默认非 Web 模式（各 Demo 跑完退出）。
+# 启动 OpenAI Realtime 服务端: --spring.main.web-application-type=servlet --tela.fati.realtime.enabled=true
+# 启动 xiaozhi-esp32 服务端:   --spring.main.web-application-type=servlet --tela.fati.xiaozhi.enabled=true
+spring:
+  main:
+    web-application-type: none
+
+tela:
+  fati:
+    vad:
+      provider: adaptive      # adaptive（零模型自研 VAD）或 silero（需 vad.model-path）
+      # model-path: D:/models/silero_vad.onnx
+    demo:
+      # 0) 自研编解码全链路演示（零模型零网络开箱即跑）：
+      # java -jar tela-fati-examples.jar --tela.fati.demo.codec=true
+      codec: false
+      # codec.output-dir: codec-demo-output
+      vad-asr: false
+      llm: false
+      pipeline: false
+      edge-tts: false
+      voice-chat: false

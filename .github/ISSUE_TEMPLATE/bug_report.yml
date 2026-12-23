@@ -1,0 +1,65 @@
+name: Bug 报告
+description: 反馈功能异常、编解码错误、协议兼容问题或崩溃
+title: "[Bug] "
+labels: [ bug ]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先确认已在最新 `main` 代码上重新执行 `./mvnw clean verify` 与 `scripts/build-native`。
+        请勿在 Issue 中粘贴真实 API Key、个人敏感数据或专有模型文件。
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及模块
+      options:
+        - native (C wrapper / tela_audio)
+        - codec (Opus / MP3 / Speex / Ogg / 重采样 / 预处理)
+        - vad / asr / llm / tts (SPI 或 local 引擎)
+        - spring-boot-starter (Pipeline / 装配)
+        - 协议端点 (/v1/realtime 或 /xiaozhi/v1/)
+        - 构建 / native 打包 / 文档 / CI
+        - 其他
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: 运行环境
+      description: 操作系统/CPU 架构、JDK 版本（java -version）、编译器（gcc/clang/MSVC 版本）、sherpa-onnx 版本
+      placeholder: "例如：Windows 11 x86_64 / JDK 21.0.5 / MinGW gcc 16.2 (w64devkit) / sherpa 2.0.3"
+    validations:
+      required: true
+
+  - type: input
+    id: native-source
+    attributes:
+      label: tela_audio 加载来源（若为 native 相关问题）
+      description: "运行日志里 `tela_audio native 已加载: version=... path=...` 那一行；或你设置的 `-Dtela.audio.native.path`"
+      placeholder: "NativeAudio.loadedPathDescription() 的输出"
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 最小复现步骤
+      description: 请提供可独立运行的代码片段、命令行参数、输入 PCM 采样率/声道/帧长，或触发协议事件 JSON。若有产物文件可放复现脚本生成，不要上传敏感录音。
+      placeholder: |
+        1. bash scripts/build-native.sh
+        2. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为与实际行为
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 异常栈 / 关键日志（请脱敏）
+      render: text

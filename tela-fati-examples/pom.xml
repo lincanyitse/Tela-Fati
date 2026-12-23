@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>io.github.lincanyitse</groupId>
+        <artifactId>tela-fati-parent</artifactId>
+        <version>1.0-SNAPSHOT</version>
+    </parent>
+    <artifactId>tela-fati-examples</artifactId>
+    <name>Tela Fati Examples</name>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>io.github.lincanyitse</groupId>
+                <artifactId>tela-fati-bom</artifactId>
+                <version>${project.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+        <dependency>
+            <groupId>io.github.lincanyitse</groupId>
+            <artifactId>tela-fati-spring-boot-starter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-websocket</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.lincanyitse</groupId>
+            <artifactId>tela-fati-local</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.lincanyitse</groupId>
+            <artifactId>tela-fati-codec</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>repackage</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+
+    <profiles>
+        <profile>
+            <id>all-natives</id>
+            <dependencies>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-win-x64</artifactId>
+                </dependency>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-win-arm64</artifactId>
+                </dependency>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-linux-x64</artifactId>
+                </dependency>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-linux-aarch64</artifactId>
+                </dependency>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-osx-x64</artifactId>
+                </dependency>
+                <dependency>
+                    <groupId>com.k2fsa.sherpa.onnx</groupId>
+                    <artifactId>sherpa-onnx-native-lib-osx-aarch64</artifactId>
+                </dependency>
+            </dependencies>
+        </profile>
+    </profiles>
+</project>

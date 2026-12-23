@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>io.github.lincanyitse</groupId>
+        <artifactId>tela-fati-parent</artifactId>
+        <version>1.0-SNAPSHOT</version>
+    </parent>
+    <artifactId>tela-fati-codec</artifactId>
+    <name>Tela Fati Codec</name>
+    <description>音频编解码与重采样：JNA Direct Mapping + 自研 C wrapper（Opus / MP3 / Speex / libsoxr / SpeexDSP）。</description>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>io.github.lincanyitse</groupId>
+                <artifactId>tela-fati-bom</artifactId>
+                <version>${project.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+        <dependency>
+            <groupId>io.github.lincanyitse</groupId>
+            <artifactId>tela-fati-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>net.java.dev.jna</groupId>
+            <artifactId>jna</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <properties>
+        <native.platform.dir></native.platform.dir>
+    </properties>
+
+    <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>${project.basedir}/../native/build</directory>
+                <targetPath>native/${native.platform.dir}</targetPath>
+                <filtering>false</filtering>
+                <includes>
+                    <include>tela_audio.dll</include>
+                    <include>libtela_audio.so</include>
+                    <include>libtela_audio.dylib</include>
+                </includes>
+            </resource>
+        </resources>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-resources-plugin</artifactId>
+                <configuration>
+                    <failOnError>false</failOnError>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
+    <profiles>
+        <profile>
+            <id>native-win-x64</id>
+            <activation><os><family>windows</family><arch>amd64</arch></os></activation>
+            <properties><native.platform.dir>windows-x86_64</native.platform.dir></properties>
+        </profile>
+        <profile>
+            <id>native-win-arm64</id>
+            <activation><os><family>windows</family><arch>aarch64</arch></os></activation>
+            <properties><native.platform.dir>windows-aarch64</native.platform.dir></properties>
+        </profile>
+        <profile>
+            <id>native-linux-x64</id>
+            <activation><os><family>linux</family><arch>amd64</arch></os></activation>
+            <properties><native.platform.dir>linux-x86_64</native.platform.dir></properties>
+        </profile>
+        <profile>
+            <id>native-linux-arm64</id>
+            <activation><os><family>linux</family><arch>aarch64</arch></os></activation>
+            <properties><native.platform.dir>linux-aarch64</native.platform.dir></properties>
+        </profile>
+        <profile>
+            <id>native-osx-x64</id>
+            <activation><os><family>mac</family><arch>x86_64</arch></os></activation>
+            <properties><native.platform.dir>osx-x86_64</native.platform.dir></properties>
+        </profile>
+        <profile>
+            <id>native-osx-arm64</id>
+            <activation><os><family>mac</family><arch>aarch64</arch></os></activation>
+            <properties><native.platform.dir>osx-aarch64</native.platform.dir></properties>
+        </profile>
+
+        <!-- -Pbuild-native：Maven 打包前自动编译当前平台的 C wrapper（需要 cmake + C 编译器） -->
+        <profile>
+            <id>build-native</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>exec-maven-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>build-native-lib</id>
+                                <phase>generate-resources</phase>
+                                <goals><goal>exec</goal></goals>
+                                <configuration>
+                                    <workingDirectory>${project.basedir}/..</workingDirectory>
+                                    <executable>bash</executable>
+                                    <arguments>
+                                        <argument>scripts/build-native.sh</argument>
+                                    </arguments>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
+</project>

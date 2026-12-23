@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE module PUBLIC
+        "-//Checkstyle//DTD Checkstyle Configuration 1.3//EN"
+        "https://checkstyle.org/dtds/configuration_1_3.dtd">
+<!--
+  Checkstyle 职责：语义卫生、命名、危险用法；排版（缩进/import 顺序/换行）统一交给 Spotless，规则不重叠。
+-->
+<module name="Checker">
+    <property name="charset" value="UTF-8"/>
+    <property name="severity" value="error"/>
+
+    <!-- 文件级检查 -->
+    <module name="FileTabCharacter">
+        <property name="eachLine" value="true"/>
+    </module>
+    <module name="NewlineAtEndOfFile"/>
+    <module name="RegexpSingleline">
+        <property name="format" value="\s+$"/>
+        <property name="message" value="行尾存在多余空白字符（请执行 mvnw spotless:apply）"/>
+    </module>
+
+    <!-- 抑制文件（极少数白名单场景） -->
+    <module name="SuppressionFilter">
+        <property name="file" value="${checkstyle.suppressions.file}"/>
+    </module>
+
+    <module name="TreeWalker">
+        <!-- import 卫生 -->
+        <module name="AvoidStarImport">
+            <property name="allowStaticMemberImports" value="true"/>
+        </module>
+        <module name="RedundantImport"/>
+        <module name="UnusedImports"/>
+
+        <!-- 命名规范 -->
+        <module name="PackageName"/>
+        <module name="TypeName"/>
+        <module name="MethodName"/>
+        <module name="ParameterName"/>
+        <module name="LocalVariableName"/>
+        <module name="MemberName"/>
+        <module name="ConstantName"/>
+
+        <!-- 空语句块（带注释说明的 catch/分支空块放行；空方法体不在默认 tokens 中，测试桩不受影响） -->
+        <module name="EmptyBlock">
+            <property name="option" value="text"/>
+        </module>
+
+        <!-- 危险调试输出 -->
+        <module name="RegexpSinglelineJava">
+            <property name="id" value="noPrintStackTrace"/>
+            <property name="format" value="\.printStackTrace\s*\("/>
+            <property name="ignoreComments" value="true"/>
+            <property name="message" value="禁止直接 printStackTrace()，请使用日志框架或向上传播异常"/>
+        </module>
+        <module name="RegexpSinglelineJava">
+            <property name="id" value="noSystemOut"/>
+            <property name="format" value="System\.out\.(println|print)\s*\("/>
+            <property name="ignoreComments" value="true"/>
+            <property name="message" value="库代码禁止使用 System.out 输出（仅 examples 演示输出可使用）"/>
+        </module>
+    </module>
+</module>

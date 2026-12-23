@@ -1,0 +1,50 @@
+# Maven / Java build outputs
+target/
+**/target/
+out/
+*.class
+*.war
+*.ear
+
+# IDE / OS (保留用户本地 .idea 目录在磁盘上，但不入库)
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.classpath
+.project
+.factorypath
+.DS_Store
+Thumbs.db
+
+# Native 构建目录与第三方源码缓存
+native/build/
+native/.cache/
+native/deps/
+*.dll
+*.so
+*.dylib
+*.exp
+*.lib
+*.a
+*.o
+*.pdb
+*.ilk
+
+# 日志与临时文件
+*.log
+*.tmp
+*.part
+
+# 演示输出（按目录/文件名精确忽略，禁止全局忽略 *.wav/*.mp3 以免误伤测试 fixture）
+/codec-demo-output/
+/out-demo/
+/edge-output.mp3
+/edge-output.wav
+/edge-output.opus
+/pipeline-output.wav
+/pipeline-output.mp3
+/pipeline-output.opus
+/voice-output.wav

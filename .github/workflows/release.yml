@@ -1,0 +1,169 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已存在的 tag 名称（用于手动补发指定 tag 的 Release）
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  native-packages:
+    name: Native (${{ matrix.platform-id }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform-id: windows-x86_64
+          - os: ubuntu-latest
+            platform-id: linux-x86_64
+          - os: macos-13
+            platform-id: osx-x86_64
+          - os: macos-14
+            platform-id: osx-aarch64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Build native library and run native C tests
+        shell: bash
+        run: bash scripts/build-native.sh
+
+      - name: Build tela-fati-codec jar (bundles current platform native)
+        shell: bash
+        run: ./mvnw -B -ntp -pl tela-fati-codec -am package -DskipTests
+
+      - name: Package native zip and platform codec jar
+        shell: bash
+        env:
+          PLATFORM_ID: ${{ matrix.platform-id }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p staging/pkg staging/dist
+
+          lib=""
+          for cand in native/build/tela_audio.dll native/build/libtela_audio.so native/build/libtela_audio.dylib; do
+            if [ -f "$cand" ]; then
+              lib="$cand"
+              break
+            fi
+          done
+          if [ -z "$lib" ]; then
+            echo "未找到编译产物 tela_audio 动态库（native/build/）" >&2
+            exit 1
+          fi
+
+          cp "$lib" staging/pkg/
+          cp LICENSE NOTICE THIRD_PARTY_NOTICES.md staging/pkg/
+          printf '%s\n' \
+            "Tela Fati native audio library (${PLATFORM_ID}, release ${RELEASE_TAG})" \
+            "" \
+            "1) 直接使用 Maven 模块 jar（已内嵌 native）：" \
+            "   将同版本的 tela-fati-codec-${RELEASE_TAG}-${PLATFORM_ID}.jar 放入 classpath 即可自动加载。" \
+            "2) 使用本压缩包里的独立动态库：" \
+            "   启动 JVM 时添加 -Dtela.audio.native.path=<本压缩包解压目录>" \
+            "   并建议加上 --enable-native-access=ALL-UNNAMED。" \
+            > staging/pkg/README-native.txt
+
+          # JDK jar 工具生成标准 ZIP（无需依赖 runner 上的 zip/7z 命令）
+          jar cfM "staging/dist/tela-fati-native-${RELEASE_TAG}-${PLATFORM_ID}.zip" -C staging/pkg .
+
+          codec_jar=$(ls tela-fati-codec/target/tela-fati-codec-*.jar | grep -v -- '-sources\|-javadoc' | head -n 1)
+          cp "$codec_jar" "staging/dist/tela-fati-codec-${RELEASE_TAG}-${PLATFORM_ID}.jar"
+
+          # 打包自检：确认 codec jar 里确实包含当前平台 native 库
+          if ! jar tf "staging/dist/tela-fati-codec-${RELEASE_TAG}-${PLATFORM_ID}.jar" | grep -q "native/${PLATFORM_ID}/"; then
+            echo "打包自检失败：codec jar 内缺少 native/${PLATFORM_ID}/ 资源" >&2
+            exit 1
+          fi
+
+      - name: Upload platform artifacts for release job
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.platform-id }}
+          path: staging/dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    name: Verify and publish GitHub Release
+    needs: native-packages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Check docs links and conventions
+        shell: bash
+        run: bash scripts/check-docs.sh
+
+      - name: Install sherpa-onnx jars
+        shell: bash
+        run: bash scripts/install-sherpa-onnx.sh auto
+
+      - name: Full build, unit tests and Spotless/Checkstyle gates
+        shell: bash
+        run: ./mvnw -B -ntp clean verify
+
+      - name: Download all platform native artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Assemble release assets and SHA256SUMS
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          examples_jar="tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar"
+          if [ ! -f "$examples_jar" ]; then
+            echo "未找到示例 fat jar: $examples_jar" >&2
+            exit 1
+          fi
+          cp "$examples_jar" "release-assets/tela-fati-examples-${RELEASE_TAG}-linux-x86_64.jar"
+          cp LICENSE NOTICE THIRD_PARTY_NOTICES.md release-assets/
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-assets
+
+      - name: Create GitHub Release with gh CLI
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          extra_flags=()
+          case "$RELEASE_TAG" in
+            *-*) extra_flags+=(--prerelease) ;;
+          esac
+          gh release create "$RELEASE_TAG" --verify-tag --generate-notes --title "$RELEASE_TAG" "${extra_flags[@]}" release-assets/*

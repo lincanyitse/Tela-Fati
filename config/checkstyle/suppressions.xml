@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE suppressions PUBLIC
+        "-//Checkstyle//DTD SuppressionFilter Configuration 1.2//EN"
+        "https://checkstyle.org/dtds/suppressions_1_2.dtd">
+<suppressions>
+    <!-- LlmDemoRunner 需要在控制台逐字打印 LLM 流式回复，仅豁免 noSystemOut 这一条规则 -->
+    <suppress id="noSystemOut" files=".*LlmDemoRunner\.java"/>
+    <!--
+      JNA Direct Mapping 按 Java 方法名查找 C 导出符号，方法名必须与 tela_audio.h 的 ta_* 完全一致；
+      参数名同步采用 C 头文件形参名以便逐行核对 ABI。
+    -->
+    <suppress checks="MethodName" files=".*TelaAudioLibrary\.java"/>
+    <suppress checks="ParameterName" files=".*TelaAudioLibrary\.java"/>
+</suppressions>

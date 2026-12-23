@@ -1,0 +1,39 @@
+# 默认：Git 自动识别文本并在提交时归一化为 LF；Windows 下也保持脚本可执行（bash ./mvnw）。
+* text=auto eol=lf
+
+# Unix 可执行脚本强制 LF
+mvnw                text eol=lf
+*.sh                text eol=lf
+Makefile            text eol=lf
+CMakeLists.txt      text eol=lf
+*.cmake             text eol=lf
+
+# Windows 脚本与批处理强制 CRLF（cmd.exe 对 LF 标签解析有已知问题）
+*.cmd               text eol=crlf
+*.bat               text eol=crlf
+*.ps1               text eol=crlf
+mvnw.cmd            text eol=crlf
+
+# 二进制文件不做换行转换与 diff
+*.jar               binary
+*.zip               binary
+*.tar               binary
+*.gz                binary
+*.xz                binary
+*.png               binary
+*.jpg               binary
+*.jpeg              binary
+*.gif               binary
+*.ico               binary
+*.dll               binary
+*.so                binary
+*.dylib             binary
+*.lib               binary
+*.a                 binary
+*.exp               binary
+*.onnx              binary
+*.wav               binary
+*.mp3               binary
+*.opus              binary
+*.ogg               binary
+*.spx               binary
