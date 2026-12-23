@@ -243,11 +243,19 @@ stateDiagram-v2
 
 | 自动配置类 | 开启条件（全部满足） | 主要 Bean |
 | --- | --- | --- |
-| `TelaFatiAutoConfiguration` | 类路径存在 Spring 上下文（由 starter 引入） | 默认 `StreamingVadEngine`（`adaptive` 或 `silero`）、条件装配的 `StreamingLlmEngine`（默认 `ollama` 或 `openai`）、条件装配的 `StreamingTtsEngine`（`edge` 或配置了 `tts.model-path` 的本地 VITS）、配置了 `asr.model-dir` 的 `AsrEngine`、`EngineSessionGuard`、`EmotionResolver`、以及依赖齐备时的 `TelaFatiPipeline` 与 `VoicePipeline` |
+| `TelaFatiAutoConfiguration` | 类路径存在 Spring 上下文（由 starter 引入）；LLM/ASR/TTS 另带 `@ConditionalOnClass(name="...ProviderEngineFactory")` 保护 optional `local` | 默认 `StreamingVadEngine`（`adaptive` 或 `silero`）、`StreamingLlmEngine`（默认 `ollama` / `openai` / `providers` 注册名）、条件装配的 `StreamingTtsEngine`（`edge` / `tts.model-path` / `providers` 注册名）、条件装配的 `AsrEngine`（`asr.model-dir` / `providers` 注册名）、可选标点装饰、`EngineSessionGuard`、`EmotionResolver`、以及依赖齐备时的 `TelaFatiPipeline` 与 `VoicePipeline` |
 | `RealtimeAutoConfiguration` | `tela.fati.realtime.enabled=true`、类路径有 `TextWebSocketHandler` 与 `local` 的 `PcmTtsEngine`（字符串 `name` 条件）、VAD/ASR/LLM/TTS 四个 Bean 全部存在 | 把 `RealtimeWebSocketHandler` 注册到 `/v1/realtime`（`WebSocketConfigurer`） |
 | `XiaozhiAutoConfiguration` | `tela.fati.xiaozhi.enabled=true`、类路径有 `AbstractWebSocketHandler` 与 `local` 的 `PcmTtsEngine`、四个引擎 Bean 全部存在 | 把 `XiaozhiWebSocketHandler` 注册到 `/xiaozhi/v1/` |
 
 所有默认引擎 Bean 都带 `@ConditionalOnMissingBean(...)`——**用户在 `@Configuration` 中自定义的同名 SPI Bean 永远优先于自动装配**，方便替换为云服务（如自建 OpenAI 兼容 ASR/TTS 网关）或 mock。默认 `application.yml` 中 `spring.main.web-application-type: none`（示例模块为非 Web 命令行演示准备），启动 WebSocket 服务端时必须显式开启 servlet Web 环境（`--spring.main.web-application-type=servlet`），否则 Spring Boot 不会启动 Tomcat 监听端口。
+
+### 多供应商 Map 注册表与云端引擎装配设计
+
+- **`tela.fati.providers`（`Map<String, Map<String, Object>>`）**：外层键是用户自定义的供应商注册名，内层是松散参数 Map（`type` 指定协议类型或预设别名）。`llm.provider` / `asr.provider` / `tts.provider` 先精确（再忽略大小写）查注册表，命中则走 `ProviderSpec` + `ProviderEngineFactory`，未命中再走原有强类型分支，**100% 向后兼容**。
+- **`ProviderSpec`（位于零依赖 `core.config`）**：预建归一化键索引（去除 `-`、`_`、`.` 并转小写），使 `base-url` / `baseUrl` / `base_url` 等价，解决 Spring 绑定内层松散 Map 键名不自动 relaxed 规范化的问题；同时提供 `getMap` 可修改拷贝与 `requireString` 中文报错校验。
+- **`ProviderEngineFactory`（位于 `local`）**：集中维护 `type` 与预设别名白名单、预设默认 `base-url`/`model`/`extra-body`、启动期必填参数校验（API Key/模型/音色/凭据缺失抛中文 `IllegalArgumentException`），并对未知配置键默认输出 `WARNING`（只打印键名，绝不打印密钥值）或按 `strict-keys: true` 拒绝启动。
+- **`ProviderBeanConditions`（自定义 `Condition` + Spring `Binder`）**：ASR / TTS 统一收敛为单个 `@Bean` 方法，用 `AsrCondition` / `TtsCondition` 在条件阶段判断是否需要创建 Bean（命中注册表或满足传统路径条件才匹配），**绝不通过返回 `null` 产生 `NullBean`**；方法签名只使用 SPI 类型与 `ConfigurableListableBeanFactory`（不引入 `local` 类型参数），`local` 类只在方法体内引用，配合 `@ConditionalOnClass(name = "...")` 保证 `local` 模块缺席时类链接安全。
+- **云端/WS 客户端协议底座**：`SseEventReader`（W3C SSE 帧解析）、`StreamingHttpSupport`（URL 版本段补全、WS scheme 转换、multipart 组装、`Pcm16Aligner` PCM 偶数对齐、`PushSubscription` 一次性终止与取消关流）、`WsClientSupport`（JDK `WebSocket` 封装，自动 `request(1)` 窗口维护、分片文本拼帧、鉴权/Workspace 头与事件封装）。所有 HTTP SSE 与 WebSocket 引擎的 `cancel()` 均会立即关闭底层输入流或 `ws.abort()`。详见 [providers-and-models.md](providers-and-models.md)。
 
 ---
 

@@ -10,6 +10,7 @@
 | [native-codec-api.md](native-codec-api.md) | C 开发者、绑定维护者、排查 native 问题的人 | `tela_audio.h` 完整参考：31 个导出函数签名与语义、全部 `TA_PARAM_*` 参数表、错误码、句柄状态机、PCM 计数约定、ABI 版本与新增 codec 指南 |
 | [codec-and-audio.md](codec-and-audio.md) | 使用音频编解码 / 重采样 / 降噪功能的 Java 开发者 | Java `codec` 包使用指南：Opus、MP3、Speex、Ogg 封装解封装、重采样器、PCM 预处理、WAV、性能与线程安全、常见坑 |
 | [voice-pipeline-and-protocols.md](voice-pipeline-and-protocols.md) | 接入或扩展语音助手、对接实时协议的人 | SPI 契约、分句合成、`VoicePipeline` 全双工 barge-in 代际机制、`WakeWordGate`、会话并发控制、OpenAI Realtime 与 xiaozhi-esp32 协议字段与事件映射 |
+| [providers-and-models.md](providers-and-models.md) | 配置云端/WS 模型供应商的使用者、扩展供应商的贡献者 | LLM/ASR/TTS 全部 `type` 与预设别名、Qwen/CosyVoice/Paraformer WebSocket 实时协议、阿里云/火山 HTTP SSE、Claude 原生、`tela.fati.providers` Map 注册表、标点恢复与完整 YAML 模板 |
 | [build-and-packaging.md](build-and-packaging.md) | 构建维护者、发布与部署人员 | 工具链要求、`deps.env` 与 SHA256 供应链校验、第三方依赖升级步骤、CMake 选项与编译坑、`NativeAudio` 五步加载顺序、JAR native 打包与多平台分发 |
 
 其他仓库级入口（位于项目根目录）：
@@ -81,6 +82,7 @@
 | `deps.env` 版本/URL、`native/cmake/deps.sha256`、CMake 选项（`TA_WITH_*`） | [build-and-packaging.md](build-and-packaging.md)、[../THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)（若增减组件或许可证边界变化） |
 | `scripts/build-native.*`、`scripts/install-sherpa-onnx.*` 参数或环境变量 | [build-and-packaging.md](build-and-packaging.md)、[../README.md](../README.md) 快速开始与构建章节 |
 | `TelaFatiProperties.java` 字段、`TelaFatiAutoConfiguration` / `RealtimeAutoConfiguration` / `XiaozhiAutoConfiguration` 装配条件 | [../README.md](../README.md) `tela.fati.*` 配置表、[voice-pipeline-and-protocols.md](voice-pipeline-and-protocols.md) |
+| `ProviderEngineFactory` 支持的 `type`/预设别名、参数键、云端/WS 引擎协议字段、`ProviderSpec` 归一化规则 | [providers-and-models.md](providers-and-models.md)、[../README.md](../README.md) 支持矩阵与配置表 |
 | `VoicePipeline` 回调顺序、打断语义、`WakeWordGate` 行为、`SentenceSplitter` 分句规则 | [voice-pipeline-and-protocols.md](voice-pipeline-and-protocols.md)、[architecture.md](architecture.md) |
 | `RealtimeServerProtocol` / `RealtimeWebSocketHandler`、`XiaozhiProtocol` / `XiaozhiWebSocketHandler` 事件类型、JSON 字段、路径或音频参数 | [voice-pipeline-and-protocols.md](voice-pipeline-and-protocols.md)、[../README.md](../README.md) 对应协议章节 |
 | 模块增删或模块依赖调整 | [architecture.md](architecture.md) 模块表与依赖图、[../README.md](../README.md)、根 `pom.xml` `<modules>` |

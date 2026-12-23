@@ -111,6 +111,17 @@ tela-fati-examples/           7 个 CommandLineRunner 演示与 Spring Boot fat 
   - xiaozhi-esp32：`/xiaozhi/v1/`（带尾斜杠），`tela.fati.xiaozhi.enabled=true` 且四引擎齐备。文本帧走 `XiaozhiProtocol`（`hello`/`listen`/`abort`），二进制帧为 **v1 裸 Opus 包**（无自定义二进制头），下行默认 24kHz / 60ms Opus 帧，由专用发送线程按 `pacing-ms`（默认 55ms）节流下发。TTS 输出非 PCM 或采样率不符时统一由 `PcmTtsEngine`（自研 MP3 解码 + 重采样）归一化为 PCM 再编码 Opus。
   - 引擎会话并发上限：`EngineSessionGuard` 信号量，默认 `tela.fati.max-sessions=1`（realtime 与 xiaozhi 共享同一个 guard bean）。未知/损坏 JSON 协议消息宽容忽略或返回 `Unknown`，不抛异常断连。
 
+## 多供应商 Map 注册表与云端/WebSocket 引擎铁律
+
+- **协议客户端零 SDK 零第三方库**：`local` 中所有云端 LLM/ASR/TTS 客户端只能使用 JDK `java.net.http.HttpClient`（含 `ofInputStream()` SSE）、JDK `java.net.http.WebSocket`（`HttpClient.newWebSocketBuilder()`）与自研 `Json`；禁止引入厂商 SDK（openai-java、dashscope-sdk-java、anthropic-java 等）、`org.java-websocket`、Jackson、OkHttp 或第三方 JSON 库。HTTP/SSE 与 WS 请求/响应字段必须以官方文档核实为准，禁止凭猜测编造字段名。
+- **`type` 清单单一事实来源**：支持的协议类型与预设别名集中在 `ProviderEngineFactory` 的 `LLM_ALIASES` / `ASR_ALIASES` / `TTS_ALIASES` 与参数白名单中维护；新增或修改 `type`、参数键、默认值时必须同步 `docs/providers-and-models.md` 与 README 支持矩阵/配置表。
+- **Map 键读取统一走 `ProviderSpec`**：禁止在引擎内直接对松散 `Map` 用单种写法的键名取值；统一用 `core.config.ProviderSpec`（已忽略 `-`、`_`、`.` 与大小写）读取。`extra-body` 合并走 `mergeProtected` 保护核心字段（`messages`、`input`、`stream` 等），值为 `null` 表示移除预设默认键。未知键检查只打印键名、绝不打印值。
+- **Bean 永不返回 `null`、装配条件用 `Condition`/`Binder`**：starter 引擎 Bean 方法不允许返回 `null` 产生 `NullBean`；是否需要创建 ASR/TTS Bean 由 `ProviderBeanConditions`（Spring `Binder` 读 Environment）决定；`@Bean` 方法签名不得出现 `local` 类型参数（用 `ConfigurableListableBeanFactory` 在方法体内取可选 Bean），`local` 类只在方法体内引用并配 `@ConditionalOnClass(name = ...)`，保证 optional `local` 缺席时类加载安全。
+- **密钥脱敏**：异常 message、日志、`formatWsError`/`describeHttpError` 输出中绝不能拼接 `api-key`、`Authorization`、`x-api-key`、`X-Api-Key`、`access-key` 等请求凭据；单测中包含“Key 不出现在异常消息里”的断言，改动相关代码不得删除该断言。
+- **JDK WebSocket 使用约束**：`FrameListener` 已统一处理文本分片拼接与每次回调后的 `request(1)`——重写 `Listener` 回调时**必须调用 `webSocket.request(1)`**（否则 JDK 客户端读完首批消息会停住）；同一 `WebSocket` 的回调由 JDK 保证串行执行；主动发送多帧控制消息必须用 `CompletableFuture.thenCompose` 链式串接或从单线程带 `Future.get` 确认发送以保证顺序；`Subscription.cancel()` 必须调用 `ws.abort()` 立即断开。
+- **裸 PCM16 流式分块偶数对齐**：任何输出 `outputEncoding()=="pcm16"` 的流式引擎，在下发每个 `byte[]` 前必须用 `StreamingHttpSupport.Pcm16Aligner`（或同等机制）保证偶数字节长度，防止下游 `AudioResampler.process` 因奇数长度抛异常。DashScope TTS 尾帧 `output.audio.url` 一律忽略不下载。
+- **文档同步扩展**：改供应商/`type`/参数键/`punctuation` 配置 -> 同步 `docs/providers-and-models.md`、`README.md` 配置表与支持矩阵、`docs/voice-pipeline-and-protocols.md` 引擎表；新增 `docs/*.md` 主题页必须**同时**加入根 `README.md` 与 `docs/README.md` 两张导航表。
+
 ## 测试铁律
 
 - **零模型、零外网**即可跑全部 JUnit 测试（模型、麦克风、真实 Ollama / Edge TTS 只允许在 examples 手动演示中使用，不进单测）。
@@ -127,7 +138,7 @@ tela-fati-examples/           7 个 CommandLineRunner 演示与 Spring Boot fat 
 - Checkstyle 只管语义卫生与命名（不与格式化器重叠缩进/换行规则）：禁止 `printStackTrace()`，禁止库代码 `System.out.println/print`（`LlmDemoRunner` 已在 `suppressions.xml` 精确豁免）；空块必须写注释说明为什么为空。
 - 注释只写 **WHY**（非显然约束、坑、协议出处），公开 SPI 写简短 Javadoc；不要写解释 WHAT 的流水账注释或过期历史引用。
 - 提交信息：Conventional Commits + 中文描述，如 `fix(codec): 修复单声道 MP3 编码音调翻倍`（详见 `CONTRIBUTING.md`）。
-- **文档同步**：改动 `tela_audio.h` -> 同步 `docs/native-codec-api.md`；改 `TelaFatiProperties` -> 同步 README 配置表；改协议事件/端点 -> 同步 `docs/voice-pipeline-and-protocols.md`；改构建脚本/`deps.env`/加载顺序 -> 同步 `docs/build-and-packaging.md`。提交前跑 `bash scripts/check-docs.sh`（规范详见 `docs/README.md`）。
+- **文档同步**：改动 `tela_audio.h` -> 同步 `docs/native-codec-api.md`；改 `TelaFatiProperties` -> 同步 README 配置表；改供应商 `type`/参数键 -> 同步 `docs/providers-and-models.md`；改协议事件/端点 -> 同步 `docs/voice-pipeline-and-protocols.md`；改构建脚本/`deps.env`/加载顺序 -> 同步 `docs/build-and-packaging.md`。提交前跑 `bash scripts/check-docs.sh`（规范详见 `docs/README.md`）。
 
 ## 禁止事项
 

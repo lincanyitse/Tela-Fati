@@ -6,6 +6,7 @@ import io.github.lincanyitse.telafati.audio.WavFile;
 import io.github.lincanyitse.telafati.codec.AudioResampler;
 import io.github.lincanyitse.telafati.reactive.FlowCollectors;
 import io.github.lincanyitse.telafati.reactive.FlowPublishers;
+import io.github.lincanyitse.telafati.starter.TelaFatiProperties;
 import io.github.lincanyitse.telafati.vad.StreamingVadEngine;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,6 +27,13 @@ import org.springframework.stereotype.Component;
 public class VadAsrDemoRunner implements CommandLineRunner {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(VadAsrDemoRunner.class);
+
+    private final TelaFatiProperties telaProperties;
+
+    /** 构造器注入全局配置（读取 providers 注册表）。 */
+    public VadAsrDemoRunner(TelaFatiProperties telaProperties) {
+        this.telaProperties = telaProperties;
+    }
 
     @Value("${tela.fati.demo.models:}")
     private String modelsDir;
@@ -59,7 +67,9 @@ public class VadAsrDemoRunner implements CommandLineRunner {
 
         Path root = Path.of(modelsDir);
         try (StreamingVadEngine vad = DemoEngines.createVad(root, vadProvider, 16000);
-                AsrEngine asr = DemoEngines.createAsr(root, asrProvider, 16000)) {
+                AsrEngine asr =
+                        DemoEngines.createAsr(
+                                root, asrProvider, 16000, telaProperties.getProviders())) {
             List<SpeechSegment> segments =
                     FlowCollectors.collectList(
                             vad.detect(FlowPublishers.fromIterable(List.of(pcm16k))));

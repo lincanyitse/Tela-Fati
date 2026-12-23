@@ -1,0 +1,35 @@
+{
+  "properties": [
+    {
+      "name": "tela.fati.providers",
+      "type": "java.util.Map<java.lang.String,java.util.Map<java.lang.String,java.lang.Object>>",
+      "description": "动态供应商注册表（Map 松散参数）。每个自定义键名下必填 type（协议类型或预设别名，如 deepseek、qwen、anthropic、dashscope-asr、dashscope-realtime-asr、openai-tts、dashscope-realtime-tts、dashscope-ws-tts、volcengine-tts 等），再在 tela.fati.llm.provider / asr.provider / tts.provider 填该注册名即可选用。参数支持 base-url/api-key/model/voice/speaker/response-format/extra-body 等，键名中划线/下划线/驼峰等价。"
+    }
+  ],
+  "hints": [
+    {
+      "name": "tela.fati.llm.provider",
+      "values": [
+        { "value": "ollama", "description": "本地 Ollama（默认）" },
+        { "value": "openai", "description": "OpenAI 兼容接口（读取 tela.fati.llm.*）" },
+        { "value": "deepseek", "description": "提示：也可在 tela.fati.providers 下自定义任意注册名并在此引用" }
+      ]
+    },
+    {
+      "name": "tela.fati.asr.provider",
+      "values": [
+        { "value": "streaming", "description": "本地流式 zipformer（需 model-dir）" },
+        { "value": "offline", "description": "本地 SenseVoice（需 model-dir）" },
+        { "value": "dashscope-realtime-asr", "description": "提示：也可在 tela.fati.providers 下自定义注册名引用千问 WebSocket 实时 ASR" }
+      ]
+    },
+    {
+      "name": "tela.fati.tts.provider",
+      "values": [
+        { "value": "local", "description": "本地 sherpa vits（需 model-path）" },
+        { "value": "edge", "description": "微软 Edge 在线 TTS（MP3）" },
+        { "value": "dashscope-realtime-tts", "description": "提示：也可在 tela.fati.providers 下自定义注册名引用千问 WebSocket 实时 TTS" }
+      ]
+    }
+  ]
+}

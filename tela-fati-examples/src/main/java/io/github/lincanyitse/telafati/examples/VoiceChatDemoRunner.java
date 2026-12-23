@@ -6,11 +6,10 @@ import io.github.lincanyitse.telafati.audio.SpeakerOutput;
 import io.github.lincanyitse.telafati.audio.WavFile;
 import io.github.lincanyitse.telafati.codec.AudioResampler;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
-import io.github.lincanyitse.telafati.local.EdgeTtsEngine;
 import io.github.lincanyitse.telafati.local.PcmTtsEngine;
-import io.github.lincanyitse.telafati.local.SherpaTtsEngine;
 import io.github.lincanyitse.telafati.reactive.FlowCollectors;
 import io.github.lincanyitse.telafati.reactive.FlowPublishers;
+import io.github.lincanyitse.telafati.starter.TelaFatiProperties;
 import io.github.lincanyitse.telafati.starter.VoicePipeline;
 import io.github.lincanyitse.telafati.tts.StreamingTtsEngine;
 import io.github.lincanyitse.telafati.vad.StreamingVadEngine;
@@ -38,6 +37,13 @@ public class VoiceChatDemoRunner implements CommandLineRunner {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(VoiceChatDemoRunner.class);
     private static final int MIC_RATE = 16000;
+
+    private final TelaFatiProperties telaProperties;
+
+    /** 构造器注入全局配置（读取 providers 注册表）。 */
+    public VoiceChatDemoRunner(TelaFatiProperties telaProperties) {
+        this.telaProperties = telaProperties;
+    }
 
     @Value("${tela.fati.demo.models:}")
     private String modelsDir;
@@ -87,8 +93,13 @@ public class VoiceChatDemoRunner implements CommandLineRunner {
     @Override
     public void run(String... args) throws Exception {
         Path root = Path.of(modelsDir);
+        StreamingTtsEngine rawTts =
+                DemoEngines.createTts(root, ttsProvider, telaProperties.getProviders());
+        if (rawTts == null) return;
         try (StreamingVadEngine vad = DemoEngines.createVad(root, vadProvider, MIC_RATE);
-                AsrEngine asr = DemoEngines.createAsr(root, asrProvider, MIC_RATE);
+                AsrEngine asr =
+                        DemoEngines.createAsr(
+                                root, asrProvider, MIC_RATE, telaProperties.getProviders());
                 StreamingLlmEngine llm =
                         DemoEngines.createLlm(
                                 llmProvider,
@@ -96,8 +107,8 @@ public class VoiceChatDemoRunner implements CommandLineRunner {
                                 ollamaModel,
                                 llmBaseUrl,
                                 llmApiKey,
-                                llmModel);
-                StreamingTtsEngine rawTts = createTts(root);
+                                llmModel,
+                                telaProperties.getProviders());
                 StreamingTtsEngine pcmTts = new PcmTtsEngine(rawTts, playbackRate)) {
             VoicePipeline voice = new VoicePipeline(vad, asr, llm, pcmTts);
             if ("wav".equalsIgnoreCase(inputMode)) {
@@ -212,14 +223,5 @@ public class VoiceChatDemoRunner implements CommandLineRunner {
         if (out.getParent() != null) Files.createDirectories(out.getParent());
         WavFile.write(out, pcm, playbackRate, 1);
         LOGGER.info("回答 PCM 已写出: {} ({} Hz, {} 字节)", out, playbackRate, pcm.length);
-    }
-
-    private StreamingTtsEngine createTts(Path root) {
-        Path ttsDir = root.resolve("vits-melo-tts-zh_en");
-        boolean useEdge =
-                "edge".equals(ttsProvider)
-                        || ("auto".equals(ttsProvider) && !Files.isDirectory(ttsDir));
-        if (useEdge) return new EdgeTtsEngine("zh-CN-XiaoxiaoNeural");
-        return SherpaTtsEngine.fromDir(ttsDir);
     }
 }

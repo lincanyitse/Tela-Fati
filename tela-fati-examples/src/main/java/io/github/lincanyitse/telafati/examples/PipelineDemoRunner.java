@@ -3,11 +3,10 @@ package io.github.lincanyitse.telafati.examples;
 import io.github.lincanyitse.telafati.audio.WavFile;
 import io.github.lincanyitse.telafati.codec.Mp3Encoder;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
-import io.github.lincanyitse.telafati.local.EdgeTtsEngine;
 import io.github.lincanyitse.telafati.local.PcmTtsEngine;
-import io.github.lincanyitse.telafati.local.SherpaTtsEngine;
 import io.github.lincanyitse.telafati.reactive.FlowCollectors;
 import io.github.lincanyitse.telafati.starter.TelaFatiPipeline;
+import io.github.lincanyitse.telafati.starter.TelaFatiProperties;
 import io.github.lincanyitse.telafati.tts.StreamingTtsEngine;
 import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
@@ -21,12 +20,22 @@ import org.springframework.boot.CommandLineRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
-/** 边想边说 Pipeline Demo：LLM 流式 -> 分句 -> TTS（支持本地 sherpa vits 或云端 Edge TTS）-> WAV / OPUS / MP3 文件。 */
+/**
+ * 边想边说 Pipeline Demo：LLM 流式 -> 分句 -> TTS（本地 sherpa vits、Edge TTS 或 providers 注册云端/WS TTS）-> WAV /
+ * OPUS / MP3 文件。
+ */
 @Component
 @ConditionalOnProperty("tela.fati.demo.pipeline")
 public class PipelineDemoRunner implements CommandLineRunner {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(PipelineDemoRunner.class);
+
+    private final TelaFatiProperties telaProperties;
+
+    /** 构造器注入全局配置（读取 providers 注册表）。 */
+    public PipelineDemoRunner(TelaFatiProperties telaProperties) {
+        this.telaProperties = telaProperties;
+    }
 
     @Value("${tela.fati.demo.models:}")
     private String modelsDir;
@@ -60,12 +69,20 @@ public class PipelineDemoRunner implements CommandLineRunner {
 
     @Override
     public void run(String... args) throws Exception {
-        StreamingTtsEngine rawTts = createTts();
+        Path root = modelsDir.isEmpty() ? Path.of("") : Path.of(modelsDir);
+        StreamingTtsEngine rawTts =
+                DemoEngines.createTts(root, ttsProvider, telaProperties.getProviders());
         if (rawTts == null) return;
 
         StreamingLlmEngine llm =
                 DemoEngines.createLlm(
-                        llmProvider, ollamaBaseUrl, ollamaModel, llmBaseUrl, llmApiKey, llmModel);
+                        llmProvider,
+                        ollamaBaseUrl,
+                        ollamaModel,
+                        llmBaseUrl,
+                        llmApiKey,
+                        llmModel,
+                        telaProperties.getProviders());
 
         int pcmRate =
                 "pcm16".equalsIgnoreCase(rawTts.outputEncoding())
@@ -93,24 +110,5 @@ public class PipelineDemoRunner implements CommandLineRunner {
             }
             LOGGER.info("Pipeline 完成: {} (PCM {} 字节, 端到端 {} ms)", outPath, pcm.size(), elapsed);
         }
-    }
-
-    private StreamingTtsEngine createTts() {
-        Path dir = modelsDir.isEmpty() ? null : Path.of(modelsDir, "vits-melo-tts-zh_en");
-        boolean hasLocal = dir != null && Files.isDirectory(dir);
-        boolean useEdge =
-                "edge".equalsIgnoreCase(ttsProvider)
-                        || ("auto".equalsIgnoreCase(ttsProvider) && !hasLocal);
-        if (useEdge) {
-            LOGGER.info("Pipeline TTS 使用云端 Edge TTS（MP3 经自研解码转 PCM）");
-            return new EdgeTtsEngine("zh-CN-XiaoxiaoNeural");
-        }
-        if (!hasLocal) {
-            LOGGER.error(
-                    "本地 TTS 模型目录不存在: {}（可加 --tela.fati.demo.tts.provider=edge 改用 Edge TTS）", dir);
-            return null;
-        }
-        LOGGER.info("Pipeline TTS 使用本地 sherpa vits 目录: {}", dir);
-        return SherpaTtsEngine.fromDir(dir);
     }
 }

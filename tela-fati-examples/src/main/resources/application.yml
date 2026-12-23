@@ -11,6 +11,68 @@ tela:
     vad:
       provider: adaptive      # adaptive（零模型自研 VAD）或 silero（需 vad.model-path）
       # model-path: D:/models/silero_vad.onnx
+
+    # 多供应商注册表示例（取消注释并设置对应环境变量后，把 llm/asr/tts.provider 改成这里的键名即可生效）。
+    # Key 建议通过环境变量注入（如 DEEPSEEK_API_KEY / DASHSCOPE_API_KEY / ANTHROPIC_API_KEY / VOLC_TTS_API_KEY），不要把真实 Key 提交进仓库。
+    # 详细供应商与模型对照见 docs/providers-and-models.md。
+    # providers:
+    #   deepseek:
+    #     type: deepseek                  # 预设等价于 openai-llm + https://api.deepseek.com + deepseek-chat
+    #     api-key: ${DEEPSEEK_API_KEY:}
+    #   qwen:
+    #     type: qwen                      # 阿里百炼 OpenAI 兼容，默认自动带 extra-body {"enable_thinking": false}
+    #     model: qwen-flash
+    #     api-key: ${DASHSCOPE_API_KEY:}
+    #   claude:
+    #     type: anthropic                 # Claude 原生 /v1/messages SSE（也可写 claude）
+    #     model: claude-haiku-5-5
+    #     api-key: ${ANTHROPIC_API_KEY:}
+    #   ali-asr:                          # 阿里云 HTTP ASR（qwen3-asr-flash，VAD 切句后整段上传）
+    #     type: dashscope-asr
+    #     api-key: ${DASHSCOPE_API_KEY:}
+    #     language: zh
+    #   qwen-ws-asr:                      # 千问 WebSocket 实时 ASR（qwen3-asr-flash-realtime，流式音频边录边传）
+    #     type: dashscope-realtime-asr
+    #     api-key: ${DASHSCOPE_API_KEY:}
+    #     mode: manual                    # manual（外部 VAD 切句）或 server_vad（服务端 VAD 切句）
+    #     language: zh
+    #   paraformer-ws-asr:                # Paraformer 双工 WebSocket ASR（二进制帧上行）
+    #     type: dashscope-ws-asr
+    #     model: paraformer-realtime-v2
+    #     api-key: ${DASHSCOPE_API_KEY:}
+    #   ali-tts:                          # 阿里云 HTTP SSE TTS（qwen3-tts 或 cosyvoice，输出裸 PCM16）
+    #     type: dashscope-tts
+    #     model: qwen3-tts-flash
+    #     voice: Cherry
+    #     api-key: ${DASHSCOPE_API_KEY:}
+    #   qwen-ws-tts:                      # 千问 WebSocket 实时 TTS（qwen3-tts-flash-realtime，24kHz 裸 PCM16 流式返回）
+    #     type: dashscope-realtime-tts
+    #     model: qwen3-tts-flash-realtime
+    #     voice: Cherry
+    #     response-format: pcm
+    #     api-key: ${DASHSCOPE_API_KEY:}
+    #   cosy-ws-tts:                      # CosyVoice WebSocket 双工 TTS（二进制音频帧）
+    #     type: dashscope-ws-tts
+    #     model: cosyvoice-v3-flash
+    #     voice: longanyang
+    #     format: pcm
+    #     api-key: ${DASHSCOPE_API_KEY:}
+    #   volc-tts:                         # 火山豆包 TTS V3 HTTP SSE
+    #     type: volcengine-tts
+    #     resource-id: seed-tts-2.0
+    #     speaker: zh_female_vv_uranus_bigtts
+    #     api-key: ${VOLC_TTS_API_KEY:}
+    #     format: mp3
+    # llm:
+    #   provider: deepseek                # 或 qwen / claude（tela.fati.providers 下的键名）
+    # asr:
+    #   provider: qwen-ws-asr             # 或 ali-asr / paraformer-ws-asr
+    # tts:
+    #   provider: qwen-ws-tts             # 或 ali-tts / cosy-ws-tts / volc-tts
+    # punctuation:
+    #   enabled: false
+    #   model-path: D:/models/punctuation/model.onnx
+
     demo:
       # 0) 自研编解码全链路演示（零模型零网络开箱即跑）：
       # java -jar tela-fati-examples.jar --tela.fati.demo.codec=true

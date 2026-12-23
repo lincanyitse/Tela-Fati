@@ -30,6 +30,7 @@
 - [快速开始](#快速开始)
 - [Maven 依赖与 Java 调用示例](#maven-依赖与-java-调用示例)
 - [Spring Boot 集成与配置](#spring-boot-集成与配置)
+- [多供应商与模型接入](#多供应商与模型接入)
 - [OpenAI Realtime 服务端](#openai-realtime-服务端)
 - [xiaozhi-esp32 服务端](#xiaozhi-esp32-服务端)
 - [本地模型目录](#本地模型目录)
@@ -58,6 +59,7 @@
   - **零模型内置 `AdaptiveVadEngine`**：能量（dB）+ 过零率 + 自适应噪声底 + 前导 pre-roll 缓冲 + 尾静音裁剪，无模型文件即可切句。
 - **可组合的语音引擎与流水线**
   - VAD / ASR / LLM / TTS 全部基于 `Flow.Publisher`（JDK 标准响应式接口，无 Reactor 强绑定），接口模块零第三方运行时依赖。
+  - **多供应商开箱即用（零厂商 SDK）**：`tela.fati.providers` Map 注册表 + 预设别名，覆盖 OpenAI/DeepSeek/Qwen/GLM/Kimi/火山方舟/SiliconFlow/Groq/Gemini/**Claude 原生** LLM，OpenAI/阿里 qwen3-asr-flash/千问与 Paraformer **WebSocket 实时 ASR**，OpenAI/SiliconFlow/阿里 qwen3-tts 与 CosyVoice/**千问实时 TTS WebSocket**/火山豆包 V3 TTS，以及本地 CT-Transformer 标点恢复（详见[多供应商与模型接入](#多供应商与模型接入)）。
   - `SentenceSplitter` 中文/英文智能分句（小数点保护、闭引号归属、纯标点句子过滤、超长软切），LLM 边生成边送 TTS。
   - `VoicePipeline` 支持**全双工 barge-in 打断**：新说话开始立即取消旧回复，通过“代际 token”丢弃迟到音频，回调严格保证 `onResponseEnd` 每次回答只触发一次。
   - `WakeWordGate` 唤醒词门控（接入 sherpa KWS），`EngineSessionGuard` 全局会话并发限制，`ChatSession` 历史截断与系统提示词。
@@ -87,7 +89,7 @@ flowchart TB
 
     subgraph S["引擎 SPI（core / vad / asr / llm / tts）与 local 实现"]
         SPI["StreamingVadEngine · AsrEngine<br/>StreamingLlmEngine · StreamingTtsEngine"]
-        L["tela-fati-local<br/>sherpa-onnx VAD/ASR/TTS/KWS<br/>Ollama / OpenAI 兼容 LLM / Edge TTS"]
+        L["tela-fati-local<br/>sherpa-onnx VAD/ASR/TTS/KWS<br/>OpenAI/DeepSeek/Qwen/Claude LLM<br/>云端与 WS ASR/TTS · 标点恢复"]
     end
 
     subgraph C["自研音频底座（codec）"]
@@ -121,7 +123,7 @@ flowchart TB
 | `tela-fati-llm` | `LlmEngine` / `StreamingLlmEngine` SPI | **无** |
 | `tela-fati-tts` | `TtsEngine` / `StreamingTtsEngine` SPI | **无** |
 | `tela-fati-codec` | 自研 `tela_audio` JNA 绑定与加载、Opus/MP3/Speex/Ogg/重采样/预处理 Java API | `core` + `jna` |
-| `tela-fati-local` | sherpa-onnx 本地 VAD/ASR/TTS/KWS、Ollama、OpenAI 兼容 LLM、Edge TTS、`PcmTtsEngine` | `codec` + `sherpa-onnx-jvm`（HTTP 用 JDK `HttpClient`，JSON 用自研 `Json`） |
+| `tela-fati-local` | sherpa-onnx 本地 VAD/ASR/TTS/KWS、多厂商云端与 WebSocket ASR/LLM/TTS、标点恢复、`PcmTtsEngine` | `codec` + `sherpa-onnx-jvm`（HTTP/WebSocket 用 JDK 内置 `HttpClient`/`WebSocket`，JSON 用自研 `Json`，**零厂商 SDK**） |
 | `tela-fati-spring-boot-starter` | 自动装配、`VoicePipeline` / `TelaFatiPipeline`、Realtime 与 Xiaozhi 端点 | Spring Boot、上述模块（`local` 与 `websocket` 为 optional） |
 | `tela-fati-examples` | 7 个演示 Runner 与可执行 fat jar | Spring Boot WebSocket |
 
@@ -158,7 +160,7 @@ flowchart TB
    - 原生库加载顺序改为 `NativeAudio` 的五步查找（`-Dtela.audio.native.path` 指定外部库、向上查找 `native/build`、JAR 内 `/native/<platformId>/` 自解压等，详见[构建与打包文档](docs/build-and-packaging.md#nativeaudio-五步加载顺序)）。在源码工作区运行前，先执行一次 `bash scripts/build-native.sh` 或 `scripts/build-native.ps1` 生成 `native/build/` 下的动态库。
    - 运行 fat jar 或 IDE 启动时建议带上 `--enable-native-access=ALL-UNNAMED`（JNA 本地访问提示更干净）。若看到 ABI 不匹配报错，说明 C 库与 Java 版本不一致，重新执行 `scripts/build-native` 即可。
 3. **自定义引擎实现类需适配新 SPI**：如果你实现过旧版的 VAD/ASR/LLM/TTS 接口，新 SPI 统一继承 `TelaEngine`（`name()` / `isRunning()` / `close()`），流式接口改为返回 JDK `Flow.Publisher`（LLM 输出 `LlmDeltaEvent` + `LlmDoneEvent` 事件流，TTS 输出 `byte[]` 音频块流）。无需 Reactor 依赖。自定义 Bean 放进 Spring 容器后依然优先于 starter 默认装配。
-4. **服务端启用条件确认**：配置前缀保持 `tela.fati.*`，但请注意 starter 的默认 Bean 条件：开启 `/v1/realtime` 或 `/xiaozhi/v1/` 除了 `tela.fati.*.enabled=true` 外，还需要 `--spring.main.web-application-type=servlet`（示例 `application.yml` 默认是 `none`）、classpath 存在 `tela-fati-local`（Handler 的 PCM 归一化与唤醒词适配依赖它；缺失时两个端点自动装配会优雅跳过而不是报错）以及 VAD/ASR/LLM/TTS **四个引擎 Bean 齐备**——默认 VAD 和 Ollama LLM 会自动装配，而 **ASR 需配置 `tela.fati.asr.model-dir`（或自定义 `AsrEngine` Bean），TTS 需配置 `tela.fati.tts.provider=edge` 或 `tela.fati.tts.model-path`**。WebSocket 路径分别是 `/v1/realtime`（无尾斜杠）和 `/xiaozhi/v1/`（有尾斜杠），鉴权为 `Authorization: Bearer <api-key>`。
+4. **服务端启用条件确认**：配置前缀保持 `tela.fati.*`，但请注意 starter 的默认 Bean 条件：开启 `/v1/realtime` 或 `/xiaozhi/v1/` 除了 `tela.fati.*.enabled=true` 外，还需要 `--spring.main.web-application-type=servlet`（示例 `application.yml` 默认是 `none`）、classpath 存在 `tela-fati-local`（Handler 的 PCM 归一化与唤醒词适配依赖它；缺失时两个端点自动装配会优雅跳过而不是报错）以及 VAD/ASR/LLM/TTS **四个引擎 Bean 齐备**——默认 VAD 和 Ollama LLM 会自动装配，而 **ASR 需配置 `tela.fati.asr.model-dir` 或把 `asr.provider` 指向 `tela.fati.providers` 注册表中的云端 ASR（也可自定义 `AsrEngine` Bean），TTS 需配置 `tela.fati.tts.provider=edge` 或 `tela.fati.tts.model-path` 或指向 `providers` 注册表中的 TTS**。WebSocket 路径分别是 `/v1/realtime`（无尾斜杠）和 `/xiaozhi/v1/`（有尾斜杠），鉴权为 `Authorization: Bearer <api-key>`。
 5. **模型文件与 sherpa jar**：sherpa-onnx Java jar 不在 Maven Central，源码构建前需执行一次 `bash scripts/install-sherpa-onnx.sh auto` 或 `scripts/install-sherpa-onnx.ps1`。本地模型下载注意避开 Git LFS 指针文件（代码内置了 <1KB 指针跳过保护）。
 
 ---
@@ -190,10 +192,23 @@ flowchart TB
 | ASR（流式） | `SherpaStreamingAsrEngine` | `tela-fati-local` | 本地推理 | `encoder*` / `decoder*` / `tokens.txt` | sherpa 流式 Zipformer 等模型目录 |
 | 唤醒词 KWS | `SherpaKeywordSpotter` | `tela-fati-local` | 本地推理 | KWS 模型目录 + `keywords.txt` | 配合 `WakeWordGate` 做唤醒词门控 |
 | LLM | `OllamaLlmEngine` | `tela-fati-local` | 连接 Ollama 服务（本地或远端） | 不需要（Ollama 侧拉模型） | OpenAI 兼容 `/v1/chat/completions` 客户端 |
-| LLM | `OpenAiLlmEngine` | `tela-fati-local` | 在线/自建 OpenAI 兼容服务 | 不需要 | SSE 流式、支持 `cancel()` 中断读取 |
+| LLM | `OpenAiLlmEngine` | `tela-fati-local` | 在线/自建 OpenAI 兼容服务 | 不需要 | SSE 流式、支持 `cancel()` 中断读取；支持 `extraBody` 关思考参数（DeepSeek/Qwen/GLM/Kimi/火山方舟/SiliconFlow/Groq/Gemini 等预设） |
+| LLM | `AnthropicLlmEngine` | `tela-fati-local` | Anthropic Claude 原生 | 不需要 | `/v1/messages` 原生 SSE（`x-api-key` + `anthropic-version`），`system` 顶层合并，忽略 `thinking_delta` 只发正文 |
+| ASR | `OpenAiAsrEngine` | `tela-fati-local` | OpenAI / Groq / SiliconFlow / 自部署兼容网关 | 不需要 | `/v1/audio/transcriptions` multipart 上传内存 WAV（自研 `WavFile`），取 JSON `text` |
+| ASR | `DashScopeAsrEngine` | `tela-fati-local` | 阿里云百炼 `qwen3-asr-flash` | 不需要 | OpenAI 兼容 `input_audio` Base64 WAV Data URI 直传（无需公网 OSS），非流式或 SSE 文本流式 |
+| ASR | `QwenRealtimeAsrEngine` | `tela-fati-local` | **千问 WebSocket 实时 ASR**（`qwen3-asr-flash-realtime`） | 不需要 | `/api-ws/v1/realtime`（JDK WebSocket），支持 manual / `server_vad` 两种模式，partial=`text+stash`、final=`transcript` |
+| ASR | `ParaformerWsAsrEngine` | `tela-fati-local` | **Paraformer / Fun-ASR 双工 WebSocket ASR** | 不需要 | `/api-ws/v1/inference`（`run-task` + 二进制音频帧上行 + `finish-task`），`sentence_end` 映射 final/partial |
+| ASR 装饰器 | `PunctuatingAsrEngine` | `tela-fati-local` | 本地标点模型（sherpa CT-Transformer） | `model.onnx`（标点模型） | 包装任意 `AsrEngine` 为整句补标点，配 `tela.fati.punctuation.*` 自动启用 |
 | TTS | `SherpaTtsEngine` | `tela-fati-local` | 本地推理 | VITS `model.onnx` + `tokens.txt`（可选 `lexicon.txt`） | 直接输出 PCM16 |
 | TTS | `EdgeTtsEngine` | `tela-fati-local` | 在线（微软 Edge TTS） | 不需要 | 输出 24kHz MP3 流，长文自动分段 |
+| TTS | `OpenAiTtsEngine` | `tela-fati-local` | OpenAI `/audio/speech`、SiliconFlow、自部署兼容网关 | 不需要 | `response-format=mp3`（默认）或 `pcm`（24kHz 裸 PCM16）；支持 `instructions` 语气指令 |
+| TTS | `DashScopeTtsEngine` | `tela-fati-local` | 阿里云百炼 HTTP SSE（`qwen3-tts` / `cosyvoice` 等） | 不需要 | `X-DashScope-SSE` 流式裸 PCM16（忽略尾帧 URL 不重复下载），零解码低延迟 |
+| TTS | `QwenRealtimeTtsEngine` | `tela-fati-local` | **千问 WebSocket 实时 TTS**（`qwen3-tts-flash-realtime`） | 不需要 | `/api-ws/v1/realtime`，`input_text_buffer.append/commit` + `session.finish` → `response.audio.delta` 24kHz PCM16 流式下发 |
+| TTS | `CosyVoiceWsTtsEngine` | `tela-fati-local` | **CosyVoice 双工 WebSocket TTS** | 不需要 | `/api-ws/v1/inference`，`run-task`/`continue-task`/`finish-task` → 二进制音频帧，默认裸 PCM16 |
+| TTS | `VolcengineTtsEngine` | `tela-fati-local` | 火山豆包 TTS V3 HTTP SSE（`seed-tts-2.0` 等） | 不需要 | 支持 `X-Api-Key` 或 `app-id`+`access-key`；`voice_instruction`/`emotion` 语气情感；帧码 `352`/`351`/`152`/`153` |
 | TTS 适配器 | `PcmTtsEngine` | `tela-fati-local` | 取决于被包装 TTS | 不需要 | 把任意 TTS（含 MP3 输出）归一化为指定采样率 PCM16 |
+
+> 全部云端/WS 供应商（含参数键、默认模型、协议帧说明、环境变量写法和 YAML 模板）详见 **[docs/providers-and-models.md](docs/providers-and-models.md)**。所有云端客户端均自研于 JDK `HttpClient`/`WebSocket` + 自研 `Json` + 自研 C 编解码之上，**未引入任何厂商 SDK、Jackson 或第三方 WebSocket 库**。
 
 ---
 
@@ -494,10 +509,13 @@ tela:
 | 属性 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `tela.fati.max-sessions` | int | `1` | 全进程同时允许的实时语音会话上限（`EngineSessionGuard` 信号量，Realtime 与 Xiaozhi 共享） |
-| `tela.fati.llm.provider` | String | `ollama` | `ollama`（`havingValue="ollama", matchIfMissing=true`）装配 `OllamaLlmEngine`；`openai` 装配 `OpenAiLlmEngine`（缺省非这两个值则不自动建 LLM Bean） |
-| `tela.fati.llm.base-url` | String | 未设置（代码兜底 `https://api.openai.com`） | **仅 `provider=openai` 时读取**；OpenAI 兼容服务根地址或完整 `/chat/completions` 地址 |
-| `tela.fati.llm.api-key` | String | 未设置 | **仅 `provider=openai` 时读取**；非空时以 `Authorization: Bearer <key>` 发送 |
-| `tela.fati.llm.model` | String | 未设置（代码兜底 `gpt-4o-mini`） | **仅 `provider=openai` 时读取**；模型名 |
+| `tela.fati.providers` | `Map<String, Map<String, Object>>` | 空 Map | **动态供应商注册表**：自定义键名下必填 `type`（或 `preset`）及 `api-key`/`model`/`voice` 等参数，再把 `llm/asr/tts.provider` 设为该键名即生效；参数键支持中划线/下划线/驼峰等价读取，默认未知键告警（可设 `strict-keys: true` 严格报错）。详见 [多供应商与模型接入](#多供应商与模型接入) |
+| `tela.fati.punctuation.enabled` | boolean | `false` | 为自动装配的 ASR 包装 `PunctuatingAsrEngine` 补全整句标点（优先使用容器内唯一的自定义 `PunctuationRestorer` Bean） |
+| `tela.fati.punctuation.model-path` | String | 未设置 | sherpa CT-Transformer 标点模型 `.onnx` 路径（`punctuation.enabled=true` 且未提供自定义 `PunctuationRestorer` Bean 时必填） |
+| `tela.fati.llm.provider` | String | `ollama` | 优先查 `providers` 注册表同名条目；未命中时 `ollama`（默认）装配 `OllamaLlmEngine`，`openai` 装配 `OpenAiLlmEngine`，其余未知值启动直接报中文错（绝不注册 NullBean） |
+| `tela.fati.llm.base-url` | String | 未设置（代码兜底 `https://api.openai.com`） | **仅 `provider=openai` 且未命中注册表时读取**；OpenAI 兼容服务根地址或完整 `/chat/completions` 地址 |
+| `tela.fati.llm.api-key` | String | 未设置 | **仅 `provider=openai` 且未命中注册表时读取**；非空时以 `Authorization: Bearer <key>` 发送 |
+| `tela.fati.llm.model` | String | 未设置（代码兜底 `gpt-4o-mini`） | **仅 `provider=openai` 且未命中注册表时读取**；模型名 |
 | `tela.fati.ollama.base-url` | String | `http://localhost:11434` | `ollama` LLM 的地址（支持带不带 `/v1`） |
 | `tela.fati.ollama.model` | String | `qwen2.5:7b` | Ollama 模型名 |
 
@@ -505,7 +523,7 @@ tela:
 
 | 属性 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `tela.fati.tts.provider` | String | `local` | `edge` 时优先装配 `EdgeTtsEngine`；为 `local`（默认）且配置了非空 `tela.fati.tts.model-path` 且容器中尚无 `StreamingTtsEngine` Bean 时，装配 `SherpaTtsEngine`（两者同时满足时按 `@Bean` 声明顺序 `edge` 在前先注册，本地 Bean 因 `@ConditionalOnMissingBean` 跳过） |
+| `tela.fati.tts.provider` | String | `local` | 优先查 `providers` 注册表同名条目装配云端/WS TTS；未命中时 `edge` 装配 `EdgeTtsEngine`，非空 `tts.model-path` 装配 `SherpaTtsEngine`（自定义 `Condition` `TtsCondition` 保证不满足时不创建 Bean） |
 | `tela.fati.tts.model-path` | String | 未设置 | 本地 VITS TTS 的 `.onnx` 模型路径（设置了此属性且容器中尚无 `StreamingTtsEngine` 时装配 `SherpaTtsEngine`） |
 | `tela.fati.tts.tokens-path` | String | 未设置 | 本地 TTS 的 `tokens.txt` 路径（`SherpaTtsEngine` 必填非空） |
 | `tela.fati.tts.lexicon-path` | String | 未设置 | 可选 lexicon 文件路径（不需要时留空，内部转 `""`） |
@@ -524,8 +542,8 @@ tela:
 | `tela.fati.vad.sample-rate` | int | `16000` | VAD 工作采样率 Hz |
 | `tela.fati.vad.window-ms` | int | `20` | 窗口毫秒（属性预留字段） |
 | `tela.fati.vad.threshold` | float | `0.5` | 阈值（属性预留字段，供自定义 VAD Bean 使用） |
-| `tela.fati.asr.provider` | String | `streaming` | `streaming` -> `SherpaStreamingAsrEngine`（Zipformer）；`offline` -> `SherpaAsrEngine`（SenseVoice） |
-| `tela.fati.asr.model-dir` | String | 未设置 | **设置该属性才装配 `AsrEngine`**；指向对应模型目录（需含 `tokens.txt` 与模型文件） |
+| `tela.fati.asr.provider` | String | `streaming` | 优先查 `providers` 注册表同名条目（命中即装配云端/WS ASR，**无需 `model-dir`**）；未命中时本地 `streaming`（Zipformer）/ `offline`（SenseVoice）需配合 `model-dir` |
+| `tela.fati.asr.model-dir` | String | 未设置 | 本地 sherpa 模型目录；未命中注册表时，配置该属性才创建本地 `AsrEngine`（自定义 `Condition` `AsrCondition`） |
 | `tela.fati.codec.uplink-sample-rate` | int | `16000` | Xiaozhi 上行 Opus 默认解码采样率（设备 `hello` 携带合法采样率时会自适应更新） |
 | `tela.fati.codec.downlink-sample-rate` | int | `24000` | Xiaozhi 下行 Opus 编码采样率与服务端 `hello` 宣告采样率 |
 | `tela.fati.codec.downlink-bitrate` | int | `24000` | Xiaozhi 下行 Opus 比特率 bps |
@@ -540,7 +558,7 @@ tela:
 | `tela.fati.wake-word.keywords-file` | String | 未设置 | 自定义关键词列表文件路径 |
 | `tela.fati.wake-word.session-timeout-seconds` | int | `30` | `WakeWordGate` 会话无活动超时秒数 |
 
-> 自动装配 bean 总结：`VAD` 默认一定有（`AdaptiveVadEngine` 兜底）；`LLM` 默认有（`ollama`）；`TTS` 只有在 `tts.provider=edge` 或配置了 `tts.model-path` 时才自动装配（默认 `provider=local` 且没配 `model-path` 时**不会**创建 TTS Bean！因此开箱启动 Realtime/Xiaozhi 服务端时，如果不用本地 VITS，请把 `tela.fati.tts.provider` 设为 `edge`，或在配置里指定 `tts.model-path`/`tokens-path`）；`ASR` 只有在配置了 `asr.model-dir` 时才自动装配。自定义任意四个引擎 Bean 后，缺少的自动装配条件会自动让位（`@ConditionalOnMissingBean`）。
+> 自动装配 bean 总结：`VAD` 默认一定有（`AdaptiveVadEngine` 兜底）；`LLM` 默认有（`ollama`，或 `llm.provider` 指向注册表条目）；`TTS` 在 `tts.provider=edge`、`tts.model-path` 非空或 `tts.provider` 命中 `providers` 注册表时自动装配（默认 `local` 且无模型路径时不创建 TTS Bean）；`ASR` 在 `asr.model-dir` 非空或 `asr.provider` 命中 `providers` 注册表时自动装配。全部引擎 Bean 带 `@ConditionalOnMissingBean`，自定义 Bean 永远优先；配置参数有误时启动期抛出带中文指引的异常，绝不返回 `null` 注册成 NullBean。
 
 ### 编程式使用流水线
 
@@ -560,6 +578,56 @@ try (var llm = new OllamaLlmEngine("http://localhost:11434", "qwen2.5:7b");
     // pcmChunks 里全部是 24kHz 单声道 PCM16 字节块（Edge 的 MP3 已被自研解码器重采样）
 }
 ```
+
+---
+
+## 多供应商与模型接入
+
+除了传统的 `llm.provider=ollama|openai`、`tts.provider=edge|local`、`asr.provider=streaming|offline`，框架提供 **`tela.fati.providers.<name>` Map 注册表**：新增供应商或换模型只改 YAML，不用改 Java 属性类。**全部云端/WS 客户端均自研于 JDK 内置 `HttpClient` 与 `WebSocket` + 自研 `Json` + 自研 C 编解码之上，零厂商 SDK、零第三方 WS/JSON 库。**
+
+支持的生态一览（完整参数键与协议帧细节见 **[docs/providers-and-models.md](docs/providers-and-models.md)**）：
+
+- **LLM**：`openai` / `openai-llm`、`deepseek`、`qwen`（百炼，默认带 `enable_thinking: false` 关思考）、`moonshot`、`zhipu`（默认关 `thinking`）、`volcengine-ark`、`siliconflow`、`groq`、`gemini`、`ollama`、`vllm`，以及 **Anthropic Claude 原生** `anthropic`（`claude`）。OpenAI 兼容引擎统一支持 `extra-body` 透传私有参数与 `include-reasoning` 开关（语音默认忽略 `reasoning_content`）。
+- **ASR**：OpenAI 兼容 multipart `openai-asr` / `groq-asr` / `siliconflow-asr`；阿里云 `dashscope-asr`（`qwen3-asr-flash` Base64 WAV 直传，支持 SSE 文本流式）；**千问 WebSocket 实时 ASR** `dashscope-realtime-asr`（`qwen3-asr-flash-realtime`，`manual` 外部 VAD 模式 / `server_vad` 服务端 VAD 模式）；**Paraformer 双工 WebSocket ASR** `dashscope-ws-asr`（`paraformer-realtime-v2`，二进制帧音频上行）。
+- **TTS**：OpenAI 兼容 `openai-tts`（支持 `instructions` 语气、`pcm`/`mp3`）/ `siliconflow-tts`；阿里云百炼 HTTP SSE `dashscope-tts`（`qwen3-tts` 与 `cosyvoice`/`qwen-audio` 两类端点，裸 PCM16 输出，忽略尾帧 URL）；**千问 WebSocket 实时 TTS** `dashscope-realtime-tts`（`qwen3-tts-flash-realtime`，`response.audio.delta` 24kHz PCM16 流式下发）；**CosyVoice 双工 WebSocket TTS** `dashscope-ws-tts`（二进制音频帧）；火山豆包 V3 HTTP SSE `volcengine-tts`（`seed-tts-2.0`，`voice_instruction`/`emotion`）。
+- **标点恢复后处理**：`tela.fati.punctuation.*` 使用 sherpa CT-Transformer（`OfflinePunctuation`）包装自动装配的 ASR 整句结果，改善 `SentenceSplitter` 分句。
+
+### 一分钟组合示例：DeepSeek + 千问 WS 实时 ASR + 千问 WS 实时 TTS（零本地模型文件）
+
+```yaml
+spring:
+  main:
+    web-application-type: servlet
+
+tela:
+  fati:
+    llm:
+      provider: ds
+    asr:
+      provider: qwen-ws-asr
+    tts:
+      provider: qwen-ws-tts
+    providers:
+      ds:
+        type: deepseek
+        api-key: ${DEEPSEEK_API_KEY:}
+      qwen-ws-asr:
+        type: dashscope-realtime-asr   # 千问 WebSocket 实时 ASR
+        api-key: ${DASHSCOPE_API_KEY:}
+        mode: manual                   # 配合外部 AdaptiveVadEngine 切句，避免双 VAD 重复等待
+        language: zh
+      qwen-ws-tts:
+        type: dashscope-realtime-tts   # 千问 WebSocket 实时 TTS（24kHz 裸 PCM 流）
+        api-key: ${DASHSCOPE_API_KEY:}
+        model: qwen3-tts-flash-realtime
+        voice: Cherry
+        response-format: pcm
+    realtime:
+      enabled: true
+      api-key: local-dev-secret
+```
+
+`examples` 演示 Runner 也支持直接引用注册名（如 `--tela.fati.demo.llm.provider=ds`、`--tela.fati.demo.tts.provider=qwen-ws-tts`、`--tela.fati.demo.voice.asr=qwen-ws-asr`、`--tela.fati.demo.vad-asr.asr=qwen-ws-asr`）。松散 Map 键名做了 `base-url`/`baseUrl`/`base_url` 等价归一化与启动期必填参数校验，可用 `strict-keys: true` 让拼错的键名直接报错拒绝启动（异常和日志绝不打印 API Key）。
 
 ---
 
@@ -760,6 +828,7 @@ GitHub 打开 [`docs/`](docs/README.md) 目录会自动渲染索引页。
 | [docs/native-codec-api.md](docs/native-codec-api.md) | C ABI 全参考：31 个 `ta_*` 函数、全部 `TA_PARAM_*` ID 与默认值/动态可调性、错误码、句柄状态机、PLC/FEC/MP3 FIFO 行为、ABI 版本规则与新增 codec 指南 |
 | [docs/codec-and-audio.md](docs/codec-and-audio.md) | Java `codec` 包逐个类的使用指南：Opus/MP3/Speex/重采样/预处理/Ogg/WAV 的代码示例、参数语义、线程安全与常见坑 |
 | [docs/voice-pipeline-and-protocols.md](docs/voice-pipeline-and-protocols.md) | SPI 契约、本地/云端引擎实现对照、`SentenceSplitter` 规则、`VoicePipeline` 打断保证、`WakeWordGate`、Realtime 与 Xiaozhi 协议字段/事件完整映射 |
+| [docs/providers-and-models.md](docs/providers-and-models.md) | 多供应商与模型全指南：LLM/ASR/TTS `type` 与预设总表、Qwen/CosyVoice/Paraformer WebSocket 协议、阿里/火山 HTTP SSE、Claude 原生、Map 注册表防错、标点恢复与完整 YAML 模板 |
 | [docs/build-and-packaging.md](docs/build-and-packaging.md) | 工具链准备、`deps.env` + `deps.sha256` 供应链升级流程、CMake 选项、JAR native 打包 profile、`NativeAudio` 五步加载流程图、多平台分发与构建排障表 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献流程、分支与 Conventional Commits 规范、Spotless/Checkstyle 工作流、C ABI 检查清单、PR 自检项 |
 | [CLAUDE.md](CLAUDE.md) | 面向 AI 助手（Claude Code 等）与深度贡献者的仓库手册：模块依赖铁律、C ABI 铁律、历史踩坑防回退清单、测试铁律、禁止事项 |
@@ -818,7 +887,7 @@ bash scripts/install-sherpa-onnx.sh auto    # Git Bash / Linux / macOS
 - **连接 404**：
   - Realtime 路径是 `/v1/realtime`（无尾斜杠），需要 `tela.fati.realtime.enabled=true`；
   - Xiaozhi 路径是 `/xiaozhi/v1/`（**有尾斜杠**），需要 `tela.fati.xiaozhi.enabled=true`；
-  - 两个端点都要求容器中同时有 `StreamingVadEngine`、`AsrEngine`、`StreamingLlmEngine`、`StreamingTtsEngine` 四个 Bean（默认 TTS 需要 `tts.provider=edge` 或 `tts.model-path`；默认 ASR 需要配置 `asr.model-dir`；自己 `@Bean` 提供 mock 或云端 ASR 也可以）。
+  - 两个端点都要求容器中同时有 `StreamingVadEngine`、`AsrEngine`、`StreamingLlmEngine`、`StreamingTtsEngine` 四个 Bean（默认 TTS 需要 `tts.provider=edge` 或 `tts.model-path` 或 `tts.provider` 命中 `providers` 注册表；默认 ASR 需要 `asr.model-dir` 或 `asr.provider` 命中 `providers` 注册表；自己 `@Bean` 提供 ASR/TTS 也可以）。
 - **立即收到 `invalid_api_key` 关闭**：握手 `Authorization` 头格式必须是精确的 `Bearer <key>`（`Bearer` 后一个英文空格），不是裸 key。
 
 </details>
@@ -826,12 +895,26 @@ bash scripts/install-sherpa-onnx.sh auto    # Git Bash / Linux / macOS
 <details>
 <summary><strong>Q5：为什么配置了 <code>tts.provider=local</code> 默认，启动后却没有自动创建本地 TTS Bean？</strong></summary>
 
-代码里 `TelaFatiAutoConfiguration` 的本地 TTS Bean 条件是 `@ConditionalOnProperty(prefix = "tela.fati.tts", name = "model-path")`——即**必须显式配置 `tela.fati.tts.model-path`（和 `tokens-path`）**才会创建 `SherpaTtsEngine`。只写 `provider: local` 而不给模型路径不会创建 TTS Bean（此时如果你需要 TTS，请配置模型路径，或改 `tts.provider: edge` 使用 Edge TTS，或自行声明 `StreamingTtsEngine` Bean）。
+`TelaFatiAutoConfiguration` 的 TTS Bean 使用自定义条件 `ProviderBeanConditions.TtsCondition`（底层用 Spring `Binder` 判断）：只有 `tts.provider` 命中 `tela.fati.providers` 注册表、等于 `edge`、或配置了非空 `tela.fati.tts.model-path` 时才创建 Bean。只写 `provider: local` 而不给模型路径不会创建 TTS Bean（此时如果你需要 TTS，请配置模型路径，或改 `tts.provider: edge` / 配置注册表云端 TTS，或自行声明 `StreamingTtsEngine` Bean）。
 
 </details>
 
 <details>
-<summary><strong>Q6：CMake 下载依赖或安装 sherpa 时网络超时 / GitHub 连接被重置？</strong></summary>
+<summary><strong>Q6：Qwen 实时 TTS 报 <code>current user api does not support http call</code>，或者想用千问 WebSocket 的 ASR/TTS？</strong></summary>
+
+`qwen3-tts-flash-realtime` 等带 `-realtime` 后缀的千问实时模型**只开放 WebSocket 协议**，不能走 HTTP `/audio/speech` 或 HTTP SSE 接口。本项目已经内置了两类阿里 WebSocket 客户端（均基于 JDK 自带 `HttpClient.newWebSocketBuilder()` 自研，零第三方 SDK）：
+
+- **千问 WebSocket 实时 ASR**（`qwen3-asr-flash-realtime`）：`type: dashscope-realtime-asr`（端点 `/api-ws/v1/realtime?model=...`）；
+- **千问 WebSocket 实时 TTS**（`qwen3-tts-flash-realtime`）：`type: dashscope-realtime-tts`；
+- **CosyVoice 双工 WebSocket TTS**：`type: dashscope-ws-tts`（`/api-ws/v1/inference`，二进制帧下发）；
+- **Paraformer 双工 WebSocket ASR**：`type: dashscope-ws-asr`（`/api-ws/v1/inference`，二进制帧上行）。
+
+配置示例见上文「多供应商与模型接入」与 [docs/providers-and-models.md](docs/providers-and-models.md)。注意百炼北京地域与新加坡地域的 API Key 和域名不通用，千问 WS 调用失败先核对 Key 地域是否匹配 `base-url`。
+
+</details>
+
+<details>
+<summary><strong>Q7：CMake 下载依赖或安装 sherpa 时网络超时 / GitHub 连接被重置？</strong></summary>
 
 - CMake 构建的 `ta_fetch_archive` 内置多个官方源（`downloads.xiph.org`、`downloads.sourceforge.net`、`codeload.github.com` 及 SourceForge 镜像），按顺序自动重试，并强制 SHA256 校验与 `TLS_VERIFY ON`。第一次成功下载后缓存于 `~/.cache/tela-audio-deps/`，后续离线可构建。
 - `scripts/install-sherpa-onnx.sh` 先直连 GitHub，失败后自动使用 GitHub 官方 IP + `curl --resolve` 直连（保持 TLS 证书验证，不使用不安全的 `-k`），并检查下载文件 `PK` 头防止把 HTML 错误页当 jar。
@@ -840,7 +923,7 @@ bash scripts/install-sherpa-onnx.sh auto    # Git Bash / Linux / macOS
 </details>
 
 <details>
-<summary><strong>Q7：本地模型加载报错或模型文件大小只有 100 多字节？</strong></summary>
+<summary><strong>Q8：本地模型加载报错或模型文件大小只有 100 多字节？</strong></summary>
 
 这是 **Git LFS 指针文件**（文件内容是 `version https://git-lfs.github.com/spec/v1 ...`），不是真正的 `.onnx`！解决：
 - 如果通过 `git clone` 下载的模型仓库：在模型仓库目录执行 `git lfs install && git lfs pull`；
@@ -850,7 +933,7 @@ bash scripts/install-sherpa-onnx.sh auto    # Git Bash / Linux / macOS
 </details>
 
 <details>
-<summary><strong>Q8：Edge TTS 合成失败或连接超时？</strong></summary>
+<summary><strong>Q9：Edge TTS 合成失败或连接超时？</strong></summary>
 
 Edge TTS 是微软在线 WebSocket 服务，需要能访问微软外网端点（公司网络代理或防火墙可能拦截）。测试内网隔离环境请使用本地 `SherpaTtsEngine`（VITS）或自定义 TTS Bean。Edge TTS 输出的 MP3 在本项目内已经自动走自研解码器重采样为 PCM，不需要任何第三方解码器，若报错请先确认网络连通性。
 
@@ -867,7 +950,8 @@ Edge TTS 是微软在线 WebSocket 服务，需要能访问微软外网端点（
 - [ ] **原生层扩展封装**：WebRTC AEC 回声消除（或 SpeexDSP AEC 调优封装）与更丰富的噪声抑制参数；FLAC 无损编解码 C wrapper 评估；`OggOpusWriter` 支持 RTP/Opus 带内冗余打包封装辅助。
 - [ ] **Native 全平台分发产物**：发布 Maven 分类器（classifier）原生产物包（`-windows-x86_64`、`-linux-x86_64`、`-osx-aarch64` 等）以及全平台合一 `tela-fati-codec` uber-native jar，并在 CI 自动产出交叉编译附件。
 - [ ] **Sherpa / 协议增强**：xiaozhi-esp32 v2 / v3 带协议头二进制帧与 UDP 传输支持；OpenAI Realtime 完整 `response.create` 主动触发回复、`input_audio_buffer.commit` 手动提交与工具调用（function calling）事件；LLM `options` 增加多模态/工具定义透传。
-- [ ] **引擎生态扩展**：自定义纯 Java/云端 ASR 与 TTS 适配（OpenAI 兼容 Whisper / TTS HTTP 接口客户端，继续走 JDK `HttpClient` + 自研 `Json`）；更多开箱即用的唤醒词前端灵敏度配置属性接入（把 `vad.window-ms`、`tts.pcm-target-rate` 等预留属性接入对应实现）。
+- [ ] **本地模型族与高级 WS 协议扩展**：本地 Ten-VAD、本地 Paraformer/Whisper 多模型族与本地 Kokoro/Matcha TTS 适配（sherpa jar 已内置配置类）；火山豆包私有二进制 WS（双向流式 TTS/ASR）与讯飞 HMAC WS；阿里云 Paraformer 异步 OSS 文件转写（需文件 URL 与任务轮询）；xiaozhi-esp32 v2 / v3 带协议头二进制帧与 UDP 传输支持；OpenAI Realtime 完整 `response.create` 主动触发回复与工具调用（function calling）事件。
+- [x] **云端引擎生态与 Map 注册表**（已完成）：`tela.fati.providers` Map 动态注册表、`ProviderSpec` 键名归一化与 `strict-keys` 校验；OpenAI 兼容 LLM 多厂商预设与 `extraBody`、Claude 原生 `/v1/messages`；OpenAI 兼容 `/audio/transcriptions` ASR、百炼 `qwen3-asr-flash`、千问/Paraformer WebSocket ASR；OpenAI 兼容 `/audio/speech`、百炼 HTTP SSE 与千问/CosyVoice WebSocket TTS、火山豆包 V3 HTTP SSE TTS；CT-Transformer 标点恢复后处理。
 - [ ] **发布到 Maven Central**：通过 Sonatype Central Portal 发布正式 `1.0.0` 版本（含 GPG 签名、Javadoc jar、Sources jar 与规范的 SCM/License 元数据），让使用者免本地构建直接 Maven 拉取。
 
 ---

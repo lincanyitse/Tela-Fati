@@ -4,6 +4,32 @@
 
 ## [Unreleased]
 
+### 新增（Added）
+
+- **多供应商 Map 注册表 `tela.fati.providers`**：在 `tela.fati.providers.<name>` 用松散参数 Map（`type` 或 `preset` 指定协议类型/预设别名）声明任意多个供应商，再把 `tela.fati.llm.provider` / `asr.provider` / `tts.provider` 填成该注册名即可自动装配，新增供应商无需改动 `TelaFatiProperties` 字段；原有 `ollama`/`openai`/`edge`/`local`/`streaming`/`offline` 强类型配置 100% 向后兼容。
+  - 新增 `core` 零依赖工具 `ProviderSpec`：键名忽略 `-`、`_`、`.` 与大小写归一化（`base-url`/`baseUrl`/`base_url` 等价），支持 `getInt`/`getDouble`/`getBoolean`/`getMap` 与 `requireString` 中文报错。
+  - 新增 `local` 统一工厂 `ProviderEngineFactory`：集中管理 `type` 与预设别名、默认 `base-url`/`model`/`extra-body`（用户配置优先，`extra-body` 中设 `null` 可移除预设默认键），启动期中文必填校验，未知键默认 `WARNING`（只打键名不打值）或 `strict-keys: true` 拒绝启动。
+  - starter 装配改为统一 `@Bean` 方法 + 自定义条件 `ProviderBeanConditions`（基于 Spring `Binder` 读 `Environment`）：命中注册表时无需配置 `model-dir`/`model-path` 即装配云端 ASR/TTS，条件不满足时不创建 Bean，参数有误抛中文异常而**绝不返回 null Bean**；所有引擎 Bean 保持 `@ConditionalOnMissingBean` 与用户自定义 Bean 优先。
+  - 新增 `META-INF/additional-spring-configuration-metadata.json`（补充 `providers` 说明与 `provider` 值 hints）并由 `ConfigurationMetadataTest` 校验合并结果。
+- **LLM 扩展**（纯 JDK `HttpClient` + 自研 `Json`，零厂商 SDK）：
+  - `OpenAiLlmEngine` 向后兼容增强：`defaultExtraBody` 与单次 `options.extraBody` 合并（保护 `messages`/`stream`），支持关闭推理模型的思考参数；默认忽略 `delta.reasoning_content` 保证语音低延迟，可选 `includeReasoning` 开启输出；`close()` 幂等中止活跃流。
+  - 预设别名：`openai`、`deepseek`、`qwen`（默认带 `enable_thinking:false`）、`moonshot`/`kimi`、`zhipu`/`glm`（默认关 `thinking`）、`volcengine-ark`/`ark`（校验接入点 `model` 必填）、`siliconflow`、`groq`、`gemini`、`ollama`、`vllm`、纯协议 `openai-llm`（智能 URL 补全兼容 `/v4`、`/v3`、`/v1beta/openai` 等非 `/v1` 版本前缀）。
+  - 新增 `AnthropicLlmEngine`（`type: anthropic` / `claude`，默认 `claude-haiku-5-5`）：Claude 原生 `/v1/messages` SSE，`x-api-key` + `anthropic-version: 2023-06-01`，`system` 提取合并到顶层、`messages` 仅含 `user`/`assistant`；解析 `content_block_delta` 的 `text_delta` 发增量、`message_delta` 记录 `stop_reason`、`message_stop` 发一次 `LlmDoneEvent`，`error` 事件与非 200 报错且不泄露 Key。
+- **云端 ASR 扩展**：
+  - `OpenAiAsrEngine`（`openai-asr` / `groq-asr` / `siliconflow-asr`）：multipart `/v1/audio/transcriptions` 用 `WavFile.toBytes` 内存打包 WAV 上传，支持 `language`/`prompt`。
+  - `DashScopeAsrEngine`（`dashscope-asr`，`StreamingAsrEngine`）：百炼 `qwen3-asr-flash` OpenAI 兼容 `input_audio` Base64 WAV Data URI 直传（无需公网 OSS URL），顶层 `asr_options`（`language`、`enable_itn`），非流式与 SSE `delta.content` 流式返回均支持，10MB 上限防御。
+  - **千问 WebSocket 实时 ASR `QwenRealtimeAsrEngine`**（`dashscope-realtime-asr` / `qwen-asr-realtime`）：用 JDK 内置 `HttpClient.newWebSocketBuilder()` 自研实现 `/api-ws/v1/realtime` 协议，`session.update`/`session.updated` 握手、`input_audio_buffer.append` 分片 Base64 上行（自动经 libsoxr 重采样到 `sample-rate`）、支持 `manual`（外部 VAD 切句发 `commit`）与 `server_vad`（`turn_detection` 服务端切句）两种模式，`text+stash` 映射 partial、`transcript` 映射 final、`session.finish`/`session.finished` 结束握手；支持 `corpus` 上下文热词、`language`、`workspace-id`。
+  - **Paraformer 双工 WebSocket ASR `ParaformerWsAsrEngine`**（`dashscope-ws-asr` / `paraformer-ws-asr`）：`/api-ws/v1/inference`（`run-task` 携带必填 `payload.input:{}`、**二进制帧 PCM16 上行**、`finish-task` → `task-finished`），`sentence_end` 映射 final/partial，支持 `language_hints` 与 `extra-parameters` 透传及可选 `realtime-pacing` 节流。
+- **云端 TTS 扩展**（全部实现 `StreamingTtsEngine`，可直接经 `PcmTtsEngine` 驱动 Realtime 与 Xiaozhi 协议端点）：
+  - `OpenAiTtsEngine`（`openai-tts` / `siliconflow-tts`）：`/v1/audio/speech` 支持 `response_format=mp3`（默认）或 `pcm`（24kHz 裸 PCM16）、`instructions` 语气指令、`speed` 与 `extra-body`，`InputStream` 边收边发，`cancel()` 立即关流。
+  - `DashScopeTtsEngine`（`dashscope-tts`）：百炼 HTTP SSE（`X-DashScope-SSE: enable`），`qwen3-tts*` 走 `multimodal-generation/generation`（24kHz 裸 PCM16），`cosyvoice*`/`qwen-audio*` 走 `SpeechSynthesizer`（`input.format=pcm`、可配 `sample_rate`），统一输出 `pcm16` 并忽略尾帧 `audio.url` 不重复下载。
+  - **千问 WebSocket 实时 TTS `QwenRealtimeTtsEngine`**（`dashscope-realtime-tts` / `qwen-tts-realtime`）：用 JDK `WebSocket` 自研实现 `qwen3-tts-flash-realtime`（含 instruct 模型）Realtime 协议，`session.update` 后等待 `session.updated`，链式保序发送 `input_text_buffer.append`/`commit`/`session.finish`，逐帧解码 `response.audio.delta`（24kHz PCM16 裸流）实时下发，`session.finished` 完成；支持 `voice`、`language_type`、`speech_rate`、`pitch_rate`、`volume`、`instructions` 与 `extra-session`。
+  - **CosyVoice 双工 WebSocket TTS `CosyVoiceWsTtsEngine`**（`dashscope-ws-tts` / `cosyvoice-ws-tts`）：`/api-ws/v1/inference` `SpeechSynthesizer` 双工任务，收 `task-started` 后链式发 `continue-task`+`finish-task`，通过 **WebSocket 二进制帧**流式接收音频（默认裸 PCM16 可配 `mp3`），支持 `volume`/`rate`/`pitch`/`enable-ssml`/`extra-parameters` 与 `task-failed` 错误透传。
+  - `VolcengineTtsEngine`（`volcengine-tts` / `doubao-tts`）：火山豆包 TTS V3 单向 HTTP SSE，支持 `X-Api-Key` 与 `X-Api-App-Id`+`X-Api-Access-Key` 双鉴权、`X-Api-Resource-Id`（默认 `seed-tts-2.0`）与 `voice_instruction`/`emotion`/`speed_ratio`；按官方事件码处理 `352` 音频、`351` 字幕忽略、`152`/`20000000` 正常结束、`153`/非零码报错。
+- **离线标点恢复后处理**：新增 `PunctuationRestorer`（函数式接口）、`SherpaPunctuationRestorer`（基于本地 sherpa jar 2.0.3 的 CT-Transformer `OfflinePunctuation`）与装饰器 `PunctuatingAsrEngine`；通过 `tela.fati.punctuation.enabled=true` + `model-path`（或自定义 `PunctuationRestorer` Bean）自动包装装配的 ASR 完整句结果。
+- **演示与文档**：`examples` 的 LLM / ASR / TTS 演示参数支持直接填 `providers` 注册名；示例 `application.yml` 增加多供应商注释模板；新增 [docs/providers-and-models.md](docs/providers-and-models.md) 并接入 README 与文档中心双导航及同步矩阵。
+- **离线自动化测试扩展**：新增纯 JDK `ServerSocket` RFC 6455 迷你 WebSocket 服务端测试桩（`MiniWsServer`）与本地 `HttpServer` mock，对全部 HTTP 与 WebSocket 新引擎做零外网、零模型自动化测试（含 PCM 逐字节还原、跨块奇数字节对齐、取消即停、401/错误事件、不泄露 Key 断言与 MP3 解码 DFT 频谱主峰校验）。
+
 ## [1.0.0-SNAPSHOT] - 2026-12-23
 
 自研重写首个可运行里程碑：不依赖 `opus-java-natives` / `jlayer`，由自研 C wrapper 与 JNA Direct Mapping 提供原生音频底座。

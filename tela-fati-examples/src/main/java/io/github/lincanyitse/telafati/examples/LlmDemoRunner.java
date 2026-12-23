@@ -3,6 +3,7 @@ package io.github.lincanyitse.telafati.examples;
 import io.github.lincanyitse.telafati.event.TelaFatiEvent;
 import io.github.lincanyitse.telafati.event.TextEvent;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
+import io.github.lincanyitse.telafati.starter.TelaFatiProperties;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Flow;
@@ -18,13 +19,21 @@ import org.springframework.stereotype.Component;
  * LLM 流式对话 Demo：通过 {@code DemoEngines} 按 provider 选型（默认本地 Ollama，可切 OpenAI 兼容云端），
  * 流式打印回复文本。启动：{@code --tela.fati.demo.llm}（可选配 {@code
  * --tela.fati.demo.ollama.base-url/model}、{@code
- * --tela.fati.demo.llm.provider/base-url/api-key/model}、 {@code --tela.fati.demo.prompt}）。
+ * --tela.fati.demo.llm.provider/base-url/api-key/model}、 {@code --tela.fati.demo.prompt}）；{@code
+ * llm.provider} 填 {@code tela.fati.providers} 下的注册名即可使用 DeepSeek/Qwen/Claude 等云端供应商。
  */
 @Component
 @ConditionalOnProperty("tela.fati.demo.llm")
 public class LlmDemoRunner implements CommandLineRunner {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(LlmDemoRunner.class);
+
+    private final TelaFatiProperties telaProperties;
+
+    /** 构造器注入全局配置（读取 providers 注册表）。 */
+    public LlmDemoRunner(TelaFatiProperties telaProperties) {
+        this.telaProperties = telaProperties;
+    }
 
     @Value("${tela.fati.demo.ollama.base-url:http://localhost:11434}")
     private String ollamaBaseUrl;
@@ -51,7 +60,13 @@ public class LlmDemoRunner implements CommandLineRunner {
     public void run(String... args) throws Exception {
         StreamingLlmEngine llm =
                 DemoEngines.createLlm(
-                        provider, ollamaBaseUrl, ollamaModel, llmBaseUrl, llmApiKey, llmModel);
+                        provider,
+                        ollamaBaseUrl,
+                        ollamaModel,
+                        llmBaseUrl,
+                        llmApiKey,
+                        llmModel,
+                        telaProperties.getProviders());
         LOGGER.info("连接 {} ({})，提问: {}", llm.name(), provider, prompt);
 
         CountDownLatch done = new CountDownLatch(1);

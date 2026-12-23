@@ -28,6 +28,7 @@ class ConfigurationMetadataTest {
 
         int withChineseDesc = 0;
         String llmProviderDesc = null;
+        String providersDesc = null;
         for (Object item : props) {
             Map<String, Object> p = Json.asObject(item);
             if (p == null) continue;
@@ -36,9 +37,12 @@ class ConfigurationMetadataTest {
                     && s.chars().anyMatch(ch -> ch >= 0x4E00 && ch <= 0x9FA5)) {
                 withChineseDesc++;
                 if ("tela.fati.llm.provider".equals(p.get("name"))) llmProviderDesc = s;
+                if ("tela.fati.providers".equals(p.get("name"))) providersDesc = s;
             }
         }
         assertTrue(withChineseDesc >= 20, "含中文描述的属性过少: " + withChineseDesc);
         assertNotNull(llmProviderDesc, "tela.fati.llm.provider 缺少中文描述");
+        assertNotNull(providersDesc, "tela.fati.providers Map 注册表缺少中文描述（含 additional 元数据合并）");
+        assertNotNull(Json.asList(root.get("hints")), "additional 元数据 hints 未合并到配置元数据 JSON");
     }
 }

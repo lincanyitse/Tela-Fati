@@ -1,5 +1,7 @@
 package io.github.lincanyitse.telafati.starter;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
@@ -41,6 +43,58 @@ public class TelaFatiProperties {
 
     /** 全进程同时允许的语音会话上限（realtime 与 xiaozhi 端点共享），默认 1 */
     private int maxSessions = 1;
+
+    /**
+     * 动态供应商注册表：键为自定义名称，值为松散参数 Map（必填 type 指定协议或预设类型，其余键如 base-url/api-key/model 等由
+     * ProviderEngineFactory 校验解析）。在 tela.fati.llm.provider、tts.provider、asr.provider
+     * 中填写同名键即可选用；键名支持中划线/下划线/驼峰等价读取。
+     */
+    private Map<String, Map<String, Object>> providers = new LinkedHashMap<>();
+
+    /** 离线标点恢复后处理配置（sherpa CT-Transformer 模型，包装自动装配的 ASR 完整句结果）。 */
+    private Punctuation punctuation = new Punctuation();
+
+    public Map<String, Map<String, Object>> getProviders() {
+        return providers;
+    }
+
+    public void setProviders(Map<String, Map<String, Object>> providers) {
+        this.providers = providers != null ? providers : new LinkedHashMap<>();
+    }
+
+    public Punctuation getPunctuation() {
+        return punctuation;
+    }
+
+    public void setPunctuation(Punctuation punctuation) {
+        this.punctuation = punctuation;
+    }
+
+    /** 离线标点恢复配置（{@code tela.fati.punctuation}）。 */
+    public static class Punctuation {
+
+        /** 是否对自动装配的 ASR 结果补充标点，默认 false。 */
+        private boolean enabled = false;
+
+        /** CT-Transformer 标点模型 .onnx 路径；容器中提供自定义 PunctuationRestorer Bean 时可留空。 */
+        private String modelPath;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getModelPath() {
+            return modelPath;
+        }
+
+        public void setModelPath(String modelPath) {
+            this.modelPath = modelPath;
+        }
+    }
 
     public Ollama getOllama() {
         return ollama;
@@ -151,7 +205,7 @@ public class TelaFatiProperties {
     /** OpenAI 兼容云端 LLM 配置（{@code tela.fati.llm}），仅 provider=openai 时读取。 */
     public static class Llm {
 
-        /** LLM 提供方：ollama（默认，本地）或 openai（OpenAI 兼容云端）。 */
+        /** LLM 提供方：ollama（默认，本地）、openai（OpenAI 兼容云端）或 tela.fati.providers 下的注册名。 */
         private String provider = "ollama";
 
         /** OpenAI 兼容 API 地址（如 https://api.deepseek.com），留空使用引擎内置默认。 */
@@ -199,7 +253,7 @@ public class TelaFatiProperties {
     /** TTS 配置（{@code tela.fati.tts}）。 */
     public static class Tts {
 
-        /** TTS 提供方：local（默认，sherpa-onnx vits）或 edge（云端 Edge TTS MP3）。 */
+        /** TTS 提供方：local（默认，sherpa-onnx vits）、edge（云端 Edge TTS MP3）或 tela.fati.providers 下的注册名。 */
         private String provider = "local";
 
         /** 本地 VITS 模型路径（.onnx），配置后装配 SherpaTtsEngine。 */
@@ -366,7 +420,7 @@ public class TelaFatiProperties {
     /** ASR 配置（{@code tela.fati.asr}）。 */
     public static class Asr {
 
-        /** ASR 提供方：streaming（默认，流式 zipformer）或 offline（SenseVoice）。 */
+        /** ASR 提供方：streaming（默认，流式 zipformer）、offline（SenseVoice）或 tela.fati.providers 下的注册名。 */
         private String provider = "streaming";
 
         /** sherpa 模型目录，配置后装配对应 ASR 引擎。 */
