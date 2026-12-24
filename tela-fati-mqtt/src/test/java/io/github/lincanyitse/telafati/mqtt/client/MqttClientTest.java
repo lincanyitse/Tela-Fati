@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import io.github.lincanyitse.telafati.mqtt.broker.MqttAuthResult;
 import io.github.lincanyitse.telafati.mqtt.broker.MqttBrokerConfig;
@@ -24,6 +25,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class MqttClientTest {
@@ -218,6 +220,7 @@ class MqttClientTest {
     @Test
     void sessionPresentReflectsConnAckAndCleanSessionNormalizes() throws Exception {
         try (ServerSocket listener = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
+            AtomicReference<Throwable> serverError = new AtomicReference<>();
             Thread serverThread =
                     Thread.ofVirtual()
                             .start(() -> {
@@ -232,8 +235,8 @@ class MqttClientTest {
                                         writePacket(s, new MqttPacket.ConnAck(false, 0));
                                         Thread.sleep(200);
                                     }
-                                } catch (Exception e) {
-                                    throw new RuntimeException(e);
+                                } catch (Throwable t) {
+                                    serverError.set(t);
                                 }
                             });
             try (MqttClient persistent =
@@ -256,6 +259,8 @@ class MqttClientTest {
                 clean.disconnect();
             }
             serverThread.join(3_000);
+            assertFalse(serverThread.isAlive(), "脚本服务端线程未正常结束");
+            if (serverError.get() != null) fail("脚本服务端断言失败", serverError.get());
         }
     }
 
@@ -264,6 +269,7 @@ class MqttClientTest {
         try (ServerSocket listener = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
             AtomicInteger firstPid = new AtomicInteger(-1);
             AtomicBoolean sawSubscribeOnReconnect = new AtomicBoolean(false);
+            AtomicReference<Throwable> serverError = new AtomicReference<>();
             Thread serverThread =
                     Thread.ofVirtual()
                             .start(() -> {
@@ -340,8 +346,8 @@ class MqttClientTest {
                                         writePacket(s, MqttPacket.Ack.pubAck(resent.packetId()));
                                         Thread.sleep(200);
                                     }
-                                } catch (Exception e) {
-                                    throw new RuntimeException(e);
+                                } catch (Throwable t) {
+                                    serverError.set(t);
                                 }
                             });
             try (MqttClient client =
@@ -361,6 +367,92 @@ class MqttClientTest {
             }
             serverThread.join(8_000);
             assertFalse(serverThread.isAlive(), "脚本服务端线程未正常完成");
+            if (serverError.get() != null) fail("脚本服务端断言失败", serverError.get());
+        }
+    }
+
+    @Test
+    void persistentClientFailsInflightFutureFastWhenReconnectSessionLost() throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))) {
+            AtomicInteger sentPid = new AtomicInteger(-1);
+            AtomicReference<Throwable> serverError = new AtomicReference<>();
+            Thread serverThread =
+                    Thread.ofVirtual()
+                            .start(() -> {
+                                try {
+                                    // 首次连接：收到 QoS1 PUBLISH 后不回 PUBACK 直接断开
+                                    try (Socket s = listener.accept()) {
+                                        s.setTcpNoDelay(true);
+                                        BufferedInputStream in =
+                                                new BufferedInputStream(s.getInputStream());
+                                        assertInstanceOf(
+                                                MqttPacket.Connect.class,
+                                                MqttPacketCodec.decode(
+                                                        in,
+                                                        MqttPacketCodec.DEFAULT_MAX_PACKET_SIZE));
+                                        writePacket(s, new MqttPacket.ConnAck(false, 0));
+                                        MqttPacket.Publish pub =
+                                                assertInstanceOf(
+                                                        MqttPacket.Publish.class,
+                                                        MqttPacketCodec.decode(
+                                                                in,
+                                                                MqttPacketCodec
+                                                                        .DEFAULT_MAX_PACKET_SIZE));
+                                        sentPid.set(pub.packetId());
+                                    }
+                                    // 自动重连：Broker 会话已丢失，回 sessionPresent=false
+                                    try (Socket s = listener.accept()) {
+                                        s.setTcpNoDelay(true);
+                                        BufferedInputStream in =
+                                                new BufferedInputStream(s.getInputStream());
+                                        assertInstanceOf(
+                                                MqttPacket.Connect.class,
+                                                MqttPacketCodec.decode(
+                                                        in,
+                                                        MqttPacketCodec.DEFAULT_MAX_PACKET_SIZE));
+                                        writePacket(s, new MqttPacket.ConnAck(false, 0));
+                                        Thread.sleep(400);
+                                    }
+                                } catch (Throwable t) {
+                                    serverError.set(t);
+                                }
+                            });
+            AtomicReference<Throwable> publishResult = new AtomicReference<>();
+            try (MqttClient client =
+                    new MqttClient(
+                            MqttClientOptions.of(
+                                            "127.0.0.1", listener.getLocalPort(), "persist-lose")
+                                    .withCleanSession(false)
+                                    .withAutoReconnect(true)
+                                    .withKeepAliveSeconds(0)
+                                    .withConnectTimeout(6_000))) {
+                client.connect();
+                Thread pubThread =
+                        Thread.ofVirtual()
+                                .start(() -> {
+                                    try {
+                                        client.publish(
+                                                "session/lost",
+                                                "m".getBytes(StandardCharsets.UTF_8),
+                                                1,
+                                                false);
+                                        publishResult.set(null);
+                                    } catch (Throwable t) {
+                                        publishResult.set(t);
+                                    }
+                                });
+                // 若不失败未恢复的 ackFutures，publish 会一直阻塞到 6s connectTimeout
+                pubThread.join(4_000);
+                assertFalse(pubThread.isAlive(), "会话未恢复时在途 publish 应立即失败而非干等超时");
+                Throwable err = publishResult.get();
+                assertInstanceOf(IllegalStateException.class, err);
+                assertFalse(String.valueOf(err.getMessage()).contains("超时"), "不应是超时失败: " + err);
+                assertTrue(sentPid.get() > 0);
+                assertFalse(client.sessionPresent());
+            }
+            serverThread.join(3_000);
+            assertFalse(serverThread.isAlive(), "脚本服务端线程未正常结束");
+            if (serverError.get() != null) fail("脚本服务端断言失败", serverError.get());
         }
     }
 

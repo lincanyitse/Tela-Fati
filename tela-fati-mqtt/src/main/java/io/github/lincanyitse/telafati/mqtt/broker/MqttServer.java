@@ -211,7 +211,10 @@ public final class MqttServer implements AutoCloseable {
         // 服务端主动停机不触发遗嘱发布
         for (ClientConnection c : toClose) c.serverShutdownClose();
         liveConnections.clear();
-        for (BrokerSession s : sessions.values()) s.discard();
+        for (BrokerSession s : sessions.values()) {
+            s.discard();
+            subscribeRepository.clearClient(s.clientId());
+        }
         sessions.clear();
         ScheduledExecutorService rs = retryScheduler;
         if (rs != null) rs.shutdownNow();
@@ -251,10 +254,21 @@ public final class MqttServer implements AutoCloseable {
             long now = System.currentTimeMillis();
             long expiry = config.sessionExpiryMillis();
             for (BrokerSession s : sessions.values()) {
-                if (expiry > 0 && s.isOfflineExpired(now, expiry)) {
-                    if (sessions.remove(s.clientId(), s)) {
+                if (expiry > 0) {
+                    // 过期判定与摘除必须在同一 bin 锁内完成，避免与并发 adoptSession 挂载新连接竞态误删在线会话
+                    AtomicBoolean expired = new AtomicBoolean(false);
+                    sessions.computeIfPresent(
+                            s.clientId(),
+                            (k, cur) -> {
+                                if (cur == s && cur.isOfflineExpired(now, expiry)) {
+                                    cur.discard();
+                                    expired.set(true);
+                                    return null;
+                                }
+                                return cur;
+                            });
+                    if (expired.get()) {
                         subscribeRepository.clearClient(s.clientId());
-                        s.discard();
                         LOG.log(System.Logger.Level.INFO, "MQTT 持久会话空闲过期，已清理: " + s.clientId());
                     }
                     continue;
@@ -383,8 +397,8 @@ public final class MqttServer implements AutoCloseable {
                 adoption.previousConnection().closeSuperseded();
             }
             if (adoption.replacedSession() != null) adoption.replacedSession().discard();
-            if (cleanSession) {
-                // cleanSession=true：丢弃既有持久订阅与离线状态
+            if (!sessionPresent) {
+                // 新会话（cleanSession=true 或顶替临时会话）一律不继承旧会话订阅；只有 sessionPresent=true 才保留
                 subscribeRepository.clearClient(fcid);
             }
             this.clientId = fcid;
@@ -400,10 +414,9 @@ public final class MqttServer implements AutoCloseable {
                             : 0);
             writePacket(new MqttPacket.ConnAck(sessionPresent, 0));
 
-            // 先 CONNACK 再恢复重发：期间并发投递的消息按会话是否就绪进入离线队列避免丢失
-            List<MqttPacket> resumePackets = target.buildResumePackets(System.currentTimeMillis());
-            for (MqttPacket pkt : resumePackets) {
-                writePacket(pkt);
+            // 先 CONNACK 再恢复重发：会话锁内完成全部重发写出后才置 ready，期间并发投递入队保证顺序
+            if (!target.writeResumeAndMarkReady(System.currentTimeMillis())) {
+                return;
             }
 
             this.sessionHandle =
@@ -418,6 +431,7 @@ public final class MqttServer implements AutoCloseable {
             while (!closed.get()) {
                 MqttPacket packet = MqttPacketCodec.decode(in, config.maxPacketSize());
                 if (packet == null) break;
+                if (!target.isCurrent(this)) break;
                 if (!dispatch(packet)) break;
             }
         }
@@ -454,6 +468,7 @@ public final class MqttServer implements AutoCloseable {
         }
 
         private boolean dispatch(MqttPacket packet) throws IOException {
+            if (!running || closed.get()) return false;
             if (packet instanceof MqttPacket.PingReq) {
                 writePacket(new MqttPacket.PingResp());
                 return true;
@@ -507,8 +522,9 @@ public final class MqttServer implements AutoCloseable {
                     deliverInbound(pub);
                 }
                 case 2 -> {
-                    session.storeInboundQos2(pub);
-                    writePacket(MqttPacket.Ack.pubRec(pub.packetId()));
+                    if (session.storeInboundQos2(this, pub)) {
+                        writePacket(MqttPacket.Ack.pubRec(pub.packetId()));
+                    }
                 }
                 default -> throw new MqttProtocolException("非法 QoS: " + pub.qos());
             }
@@ -529,7 +545,7 @@ public final class MqttServer implements AutoCloseable {
         }
 
         private void handleInboundAck(MqttPacket.Ack ack) throws IOException {
-            BrokerSession.AckResult result = session.onAck(ack);
+            BrokerSession.AckResult result = session.onAck(this, ack);
             if (result.toSend() != null) writePacket(result.toSend());
             if (result.deliverInbound() != null) deliverInbound(result.deliverInbound());
         }

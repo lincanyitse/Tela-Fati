@@ -507,6 +507,33 @@ class MqttBrokerIntegrationTest {
         e2.expectTimeout(200);
     }
 
+    @Test
+    void newPersistentSessionDoesNotInheritReplacedTransientSessionSubscriptions()
+            throws Exception {
+        MqttServer server = startServer(MqttBrokerConfig.defaults(), null);
+
+        // 旧会话为在线临时会话（cleanSession=true），已订阅 inherit/topic
+        RawClient oldTransient = newClient(server);
+        assertFalse(oldTransient.connect("mix-sess", null, null, true, 60, null).sessionPresent());
+        oldTransient.subscribe("inherit/topic", 1);
+
+        // 同 clientId 以 cleanSession=false 接管：新会话并非恢复持久会话，不应继承旧订阅
+        RawClient newPersistent = newClient(server);
+        assertFalse(
+                newPersistent.connect("mix-sess", null, null, false, 60, null).sessionPresent());
+
+        RawClient pub = newClient(server);
+        assertEquals(0, pub.connect("mix-pub", null, null, true, 60, null).returnCode());
+        pub.publishQos("inherit/topic", "should-not-leak", 1, 31);
+        newPersistent.expectTimeout(300);
+
+        // 新会话自己订阅后正常收到，且旧临时连接已被踢下线不影响新会话
+        newPersistent.subscribe("inherit/topic", 1);
+        pub.publishQos("inherit/topic", "fresh-sub", 1, 32);
+        MqttPacket.Publish got = assertInstanceOf(MqttPacket.Publish.class, newPersistent.next());
+        assertEquals("fresh-sub", payloadText(got));
+    }
+
     private MqttServer startServer(MqttBrokerConfig config, MqttServerListener listener) {
         MqttServer s = new MqttServer(config.withPort(0));
         if (listener != null) s.addListener(listener);

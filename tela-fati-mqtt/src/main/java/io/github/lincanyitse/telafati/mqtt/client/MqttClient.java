@@ -217,7 +217,8 @@ public final class MqttClient implements AutoCloseable {
             // Broker 保留会话：跳过重复 SUBSCRIBE，按原 packetId 重发在途 PUBLISH(dup=1)/PUBREL
             resendOutboundInflight();
         } else {
-            // Broker 未保留会话：丢弃旧出站/入站状态并重新订阅
+            // Broker 未保留会话：立即失败上次断连时为自动重连保留的 ackFutures，避免调用方干等超时，再丢弃旧状态并重订阅
+            failInflightAcks(new IllegalStateException("MQTT Broker 未恢复持久会话，旧在途消息已丢弃"));
             discardSessionState();
             for (Map.Entry<String, Integer> e : subscriptions.entrySet()) {
                 try {
@@ -235,6 +236,13 @@ public final class MqttClient implements AutoCloseable {
     private void discardSessionState() {
         outboundInflight.clear();
         inboundQos2.clear();
+    }
+
+    private void failInflightAcks(Throwable error) {
+        for (Integer pid : List.copyOf(outboundInflight.keySet())) {
+            CompletableFuture<Boolean> f = ackFutures.remove(pid);
+            if (f != null) f.completeExceptionally(error);
+        }
     }
 
     private void resendOutboundInflight() {
@@ -370,17 +378,31 @@ public final class MqttClient implements AutoCloseable {
             sendPacket(pkt);
             future.get(options.connectTimeoutMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
+            removeInflightIfAbandoned(pid);
             Thread.currentThread().interrupt();
             throw new IllegalStateException("MQTT PUBLISH 等待确认被中断", e);
         } catch (ExecutionException e) {
+            outboundInflight.remove(pid);
             throw new IllegalStateException(
                     "MQTT PUBLISH 失败: " + rootMessage(e.getCause()), e.getCause());
         } catch (TimeoutException e) {
             outboundInflight.remove(pid);
             throw new IllegalStateException("MQTT PUBLISH 等待确认超时（qos=" + qos + "）", e);
+        } catch (RuntimeException e) {
+            outboundInflight.remove(pid);
+            throw e;
         } finally {
             ackFutures.remove(pid);
         }
+    }
+
+    private void removeInflightIfAbandoned(int pid) {
+        boolean retainedForReconnect =
+                !options.cleanSession()
+                        && options.autoReconnect()
+                        && !closed.get()
+                        && !isConnected();
+        if (!retainedForReconnect) outboundInflight.remove(pid);
     }
 
     /** 主动发送 DISCONNECT 并断开 TCP（不会触发自动重连；之后仍可再次调用 {@link #connect()}）。 */

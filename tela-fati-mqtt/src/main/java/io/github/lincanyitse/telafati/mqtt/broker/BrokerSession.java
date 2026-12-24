@@ -138,7 +138,14 @@ final class BrokerSession {
         inboundQos2.clear();
     }
 
-    /** 投递一条消息：在线且就绪时分配 packetId 写出并记入在途；离线持久会话则按上限入离线队列。 */
+    synchronized boolean isCurrent(BrokerConnection conn) {
+        return connection == conn && !replaced;
+    }
+
+    /**
+     * 投递一条消息：在线且就绪时分配 packetId 写出并记入在途；持久会话离线（或刚接管尚未就绪窗口内）按上限入队。 持久会话 在途项一旦登记，即使本次 socket 写失败也保留在
+     * in-flight 中，待连接断开重连后按原 packetId 重发（DUP=1）。
+     */
     boolean deliver(String topic, byte[] payload, int qos, boolean retain) {
         BrokerConnection conn;
         MqttPacket toSend = null;
@@ -171,7 +178,9 @@ final class BrokerSession {
                         toSend = pkt;
                     }
                 }
-            } else if (persistent && qos > 0 && config.maxOfflineMessages() > 0) {
+            } else if (persistent
+                    && config.maxOfflineMessages() > 0
+                    && (qos > 0 || current != null)) {
                 enqueuePending(topic, payload, qos, retain);
                 return true;
             } else {
@@ -184,7 +193,7 @@ final class BrokerSession {
             return false;
         }
         if (!conn.tryWrite(toSend)) {
-            if (pid > 0) {
+            if (pid > 0 && !persistent) {
                 synchronized (this) {
                     inflight.remove(pid);
                 }
@@ -205,16 +214,28 @@ final class BrokerSession {
         pendingQueue.addLast(new StoredMessage(topic, payload, qos, retain));
     }
 
-    /** 重连恢复：按原 packetId 重发在途 PUBLISH（DUP=1）/PUBREL，并把离线队列逐条转成新投递；置 ready。 */
-    synchronized List<MqttPacket> buildResumePackets(long now) {
-        List<MqttPacket> out = new ArrayList<>();
+    /**
+     * 重连恢复：在本会话监视器内按原 packetId 重发在途 PUBLISH（DUP=1）/PUBREL、把离线队列逐条转成新投递并全部写出，最后才置
+     * ready=true，保证恢复报文严格先于任何并发 deliver 写出。写失败时保持未就绪并返回 false（已转入 in-flight 的项保留待下次重连）。
+     */
+    synchronized boolean writeResumeAndMarkReady(long now) {
+        BrokerConnection conn = connection;
+        if (conn == null || conn.isClosed()) return false;
+        List<MqttPacket> packets = new ArrayList<>();
         long firstRetry = now + config.retryIntervalMillis();
         for (OutboundInflight e : inflight.values()) {
-            out.add(retransmitPacket(e));
+            packets.add(retransmitPacket(e));
             e.nextRetryAtMillis = firstRetry;
         }
         while (!pendingQueue.isEmpty()) {
             StoredMessage next = pendingQueue.peekFirst();
+            if (next.qos() == 0) {
+                pendingQueue.pollFirst();
+                packets.add(
+                        new MqttPacket.Publish(
+                                next.topic(), next.payload(), 0, 0, false, next.retain()));
+                continue;
+            }
             int pid = allocatePacketId();
             if (pid <= 0) {
                 LOG.log(System.Logger.Level.WARNING, "MQTT 持久会话在途已满，剩余离线消息暂缓投递: " + clientId);
@@ -234,10 +255,13 @@ final class BrokerSession {
                             ConfirmStatus.PUBLISH,
                             0,
                             firstRetry));
-            out.add(pkt);
+            packets.add(pkt);
+        }
+        for (MqttPacket pkt : packets) {
+            if (!conn.tryWrite(pkt)) return false;
         }
         ready = true;
-        return out;
+        return true;
     }
 
     /** 重试扫描：返回到期需重传的报文并推进指数退避；超过最大重试次数的条目移除并打 WARN。 */
@@ -279,12 +303,16 @@ final class BrokerSession {
                 : MqttPacket.Ack.pubRel(e.packetId);
     }
 
-    synchronized void storeInboundQos2(MqttPacket.Publish pub) {
+    /** 记录入站 QoS 2 发布；仅当前挂接连接有权写入，返回 false 表示连接已被接管（调用方不应回 PUBREC）。 */
+    synchronized boolean storeInboundQos2(BrokerConnection conn, MqttPacket.Publish pub) {
+        if (connection != conn || replaced) return false;
         inboundQos2.putIfAbsent(pub.packetId(), pub);
+        return true;
     }
 
-    /** 处理入站 ACK 并推进本会话出站/入站状态机。 */
-    synchronized AckResult onAck(MqttPacket.Ack ack) {
+    /** 处理入站 ACK 并推进本会话出站/入站状态机；非当前连接发来的 ACK 直接忽略。 */
+    synchronized AckResult onAck(BrokerConnection conn, MqttPacket.Ack ack) {
+        if (connection != conn || replaced) return AckResult.NONE;
         int pid = ack.packetId();
         switch (ack.type()) {
             case PUBACK, PUBCOMP -> {
@@ -293,7 +321,7 @@ final class BrokerSession {
             }
             case PUBREC -> {
                 OutboundInflight e = inflight.get(pid);
-                if (e != null) {
+                if (e != null && e.qos == 2) {
                     if (e.stage == ConfirmStatus.PUBLISH) e.stage = ConfirmStatus.PUBREL;
                     return new AckResult(MqttPacket.Ack.pubRel(pid), null);
                 }
