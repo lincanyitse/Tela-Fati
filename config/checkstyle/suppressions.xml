@@ -11,4 +11,7 @@
     -->
     <suppress checks="MethodName" files=".*TelaAudioLibrary\.java"/>
     <suppress checks="ParameterName" files=".*TelaAudioLibrary\.java"/>
+    <!-- 同名冲突消歧：sherpa 类型与本项目同名，按引用频次保留合法 FQN -->
+    <suppress id="noInlineFqn" files=".*SherpaVadEngine\.java"/>
+    <suppress id="noInlineFqn" files=".*SherpaKeywordSpotter\.java"/>
 </suppressions>
