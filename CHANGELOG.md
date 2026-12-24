@@ -6,6 +6,7 @@
 
 ### 新增（Added）
 
+- **MQTT 持久会话与在途消息重试（`tela-fati-mqtt`）**：`MqttBrokerConfig` 新增 `maxOfflineMessages`（默认 1024）、`retryIntervalMillis`（默认 5000）、`maxRetryIntervalMillis`（默认 60000）、`maxRetryAttempts`（默认 5，0 不限）、`sessionExpiryMillis`（默认 0 永不过期）及 `withMaxOfflineMessages`/`withRetryPolicy`/`withSessionExpiryMillis`（旧 6 参构造器保持兼容）；`MqttServer` 支持 `cleanSession=false` 内存持久会话：断连保留订阅/在途 QoS 1/2/入站 QoS 2 状态与有界离线队列，重连回 `sessionPresent=true` 并按原 packetId 重发 `PUBLISH`（`DUP=1`）/`PUBREL`，连接内按指数退避周期重传并受最大次数约束，支持离线会话过期清理；`MqttClient` 新增 `sessionPresent()` 与 `withCleanSession(boolean)`，重连会话恢复时跳过重复订阅并重发在途消息、客户端入站 QoS 2 去重；同步更新 `docs/mqtt-and-xiaozhi-transports.md`（明确状态仅内存、Broker 重启即丢失）。
 - **新增第 12 个模块 `tela-fati-mqtt`（纯 JDK MQTT 3.1.1，零第三方运行时依赖）**：自研 MQTT 3.1.1（level 4）线报文编解码 `MqttPacketCodec`（严格校验 flags/QoS/UTF-8/packetId、1~4 字节 Remaining Length、流式半包粘包处理，非 level 4 回 `CONNACK` code 1）、`MqttTopics` 规范通配匹配；内嵌 Broker `MqttServer`（虚拟线程、单连接写锁、`MqttAuthenticator` 扩展、同 clientId 原子接管与身份安全清理、`SUBACK`/`UNSUBACK` 等长保序、投递 QoS 取 min 与每连接独立 packetId、QoS 0/1/2 确认状态机、KeepAlive 1.5 倍超时、遗嘱 Will、`MqttSession.publish` 直发能力）与 `MqttClient`（QoS 0/1/2、唯一 packetId 关联 ACK、心跳、可选 TLS `SSLSocketFactory` 与可选指数退避自动重连，密码脱敏）。分层思想参考作者自有项目 JavIoT Nexus（`iot-nexus`），网络与编解码为纯 JDK 重写并修正旧实现多处 MQTT 3.1.1 细节缺陷。
 - **xiaozhi-esp32 多传输支持**：
   - `/xiaozhi/v1/` 支持 **v1/v2/v3** 二进制帧（新增 `XiaozhiBinaryCodec`）：按 `hello.version`（显式键）/ `Protocol-Version` 握手头协商，v2 16B 大端头与 v3 4B 头编解码，兼容前 8 字节全 0 的官方网关 v2 帧，`type=1` 二进制 JSON 帧解析，畸形帧宽容忽略不断连；支持 `goodbye` 关闭会话；语音状态机抽取为传输无关 `XiaozhiSession` 供 WS 与 MQTT 复用。

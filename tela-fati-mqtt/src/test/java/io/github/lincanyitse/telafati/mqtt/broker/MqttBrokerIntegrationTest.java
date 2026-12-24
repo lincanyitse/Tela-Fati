@@ -286,6 +286,227 @@ class MqttBrokerIntegrationTest {
         assertFalse(server.isRunning());
     }
 
+    @Test
+    void persistentSessionResumesInflightAndQueuesOfflineMessages() throws Exception {
+        MqttServer server =
+                startServer(
+                        MqttBrokerConfig.defaults().withRetryPolicy(40, 120, 2), // 短重试窗口便于验证不重复过多重发
+                        null);
+
+        RawClient sub = newClient(server);
+        MqttPacket.ConnAck c1 = sub.connect("persist-c", null, null, false, 60, null);
+        assertEquals(0, c1.returnCode());
+        assertFalse(c1.sessionPresent());
+        sub.subscribe("persist/a", 1);
+
+        RawClient pub = newClient(server);
+        pub.connect("pub-p", null, null, true, 60, null);
+
+        // 1) 投递 m1（qos1），sub 不 PUBACK 直接断开
+        pub.publishQos("persist/a", "m1", 1, 11);
+        MqttPacket.Publish got1 = assertInstanceOf(MqttPacket.Publish.class, sub.next());
+        assertEquals("m1", payloadText(got1));
+        int pid1 = got1.packetId();
+        assertTrue(pid1 > 0);
+        assertFalse(got1.dup());
+        sub.closeQuietly();
+        Thread.sleep(200); // 等 Broker 完成 detach 并保留离线状态
+
+        // 2) 离线期间：m2（qos1）入队；m3（qos0）丢弃
+        pub.publishQos("persist/a", "m2", 1, 12);
+        pub.send(
+                new MqttPacket.Publish(
+                        "persist/a", "m3".getBytes(StandardCharsets.UTF_8), 0, 0, false, false));
+
+        // 3) 重连（cleanSession=false）应收到 sessionPresent=true，并按序重发 m1(dup, 原 pid) 与 m2(新 pid)
+        RawClient sub2 = newClient(server);
+        MqttPacket.ConnAck c2 = sub2.connect("persist-c", null, null, false, 60, null);
+        assertEquals(0, c2.returnCode());
+        assertTrue(c2.sessionPresent(), "持久会话重连应回 sessionPresent=true");
+        MqttPacket.Publish r1 = assertInstanceOf(MqttPacket.Publish.class, sub2.next());
+        assertEquals("m1", payloadText(r1));
+        assertEquals(pid1, r1.packetId());
+        assertTrue(r1.dup(), "恢复重发在途消息应置 DUP=1");
+        MqttPacket.Publish r2 = assertInstanceOf(MqttPacket.Publish.class, sub2.next());
+        assertEquals("m2", payloadText(r2));
+        assertFalse(r2.dup());
+        assertTrue(r2.packetId() > 0 && r2.packetId() != pid1);
+        sub2.send(MqttPacket.Ack.pubAck(r1.packetId()));
+        sub2.send(MqttPacket.Ack.pubAck(r2.packetId()));
+
+        // 4) 不重订阅直接再发 m4 仍能收到
+        pub.publishQos("persist/a", "m4", 1, 13);
+        MqttPacket.Publish r4 = assertInstanceOf(MqttPacket.Publish.class, sub2.next());
+        assertEquals("m4", payloadText(r4));
+        sub2.send(MqttPacket.Ack.pubAck(r4.packetId()));
+
+        // 5) 已确认后等待超过重试间隔不应再收到重复投递
+        sub2.expectTimeout(350);
+    }
+
+    @Test
+    void cleanSessionConnectionDiscardsPersistentSessionState() throws Exception {
+        MqttServer server = startServer(MqttBrokerConfig.defaults(), null);
+        RawClient sub = newClient(server);
+        sub.connect("clear-c", null, null, false, 60, null);
+        sub.subscribe("persist/b", 1);
+        sub.closeQuietly();
+        Thread.sleep(200);
+
+        RawClient pub = newClient(server);
+        pub.connect("pub-c", null, null, true, 60, null);
+        pub.publishQos("persist/b", "offline", 1, 21);
+
+        // cleanSession=true 同 clientId 接管：清掉旧持久会话与离线消息
+        RawClient clean = newClient(server);
+        MqttPacket.ConnAck c = clean.connect("clear-c", null, null, true, 60, null);
+        assertEquals(0, c.returnCode());
+        assertFalse(c.sessionPresent());
+        clean.expectTimeout(250);
+        // 订阅已被清：直接发布不应投递
+        pub.publishQos("persist/b", "after", 1, 22);
+        clean.expectTimeout(200);
+        clean.closeQuietly();
+        Thread.sleep(150);
+
+        // 再以 cleanSession=false 重连：旧持久状态已不存在
+        RawClient again = newClient(server);
+        MqttPacket.ConnAck c2 = again.connect("clear-c", null, null, false, 60, null);
+        assertFalse(c2.sessionPresent());
+        again.expectTimeout(200);
+    }
+
+    @Test
+    void inFlightRetriesExponentialBackoffAndMaxAttempts() throws Exception {
+        MqttServer server =
+                startServer(MqttBrokerConfig.defaults().withRetryPolicy(40, 120, 2), null);
+        RawClient sub = newClient(server);
+        sub.connect("retry-sub", null, null, true, 60, null);
+        sub.subscribe("retry/t", 1);
+
+        RawClient pub = newClient(server);
+        pub.connect("retry-pub", null, null, true, 60, null);
+        pub.publishQos("retry/t", "re", 1, 1);
+
+        // 首次投递 + 最多 2 次 DUP 重发
+        MqttPacket.Publish first = assertInstanceOf(MqttPacket.Publish.class, sub.next());
+        int pid = first.packetId();
+        MqttPacket.Publish retry1 = assertInstanceOf(MqttPacket.Publish.class, sub.next());
+        assertEquals(pid, retry1.packetId());
+        assertTrue(retry1.dup());
+        MqttPacket.Publish retry2 = assertInstanceOf(MqttPacket.Publish.class, sub.next());
+        assertEquals(pid, retry2.packetId());
+        assertTrue(retry2.dup());
+        // 超过最大重传次数后不再重发
+        sub.expectTimeout(400);
+
+        // QoS2：收到 PUBREC 回 PUBREL 后不 PUBCOMP，应重传同 pid 的 PUBREL；收到 PUBCOMP 后停止
+        RawClient sub2 = newClient(server);
+        sub2.connect("retry-qos2", null, null, true, 60, null);
+        sub2.subscribe("retry/q2", 2);
+        pub.send(
+                new MqttPacket.Publish(
+                        "retry/q2", "q2".getBytes(StandardCharsets.UTF_8), 2, 2, false, false));
+        assertEquals(MqttPacket.Ack.pubRec(2), pub.next());
+        pub.send(MqttPacket.Ack.pubRel(2));
+        assertEquals(MqttPacket.Ack.pubComp(2), pub.next());
+        MqttPacket.Publish p2 = assertInstanceOf(MqttPacket.Publish.class, sub2.next());
+        assertEquals(2, p2.qos());
+        int pid2 = p2.packetId();
+        sub2.send(MqttPacket.Ack.pubRec(pid2));
+        assertEquals(MqttPacket.Ack.pubRel(pid2), sub2.next());
+        // 不回 PUBCOMP，应收到 PUBREL 重传
+        assertEquals(MqttPacket.Ack.pubRel(pid2), sub2.next());
+        sub2.send(MqttPacket.Ack.pubComp(pid2));
+        sub2.expectTimeout(400);
+    }
+
+    @Test
+    void inboundQos2StatePersistsAcrossReconnect() throws Exception {
+        MqttServer server = startServer(MqttBrokerConfig.defaults(), null);
+        RawClient sub = newClient(server);
+        sub.connect("q2-sub", null, null, true, 60, null);
+        sub.subscribe("q2/topic", 1);
+
+        RawClient sender = newClient(server);
+        sender.connect("q2-sender", null, null, false, 60, null);
+        sender.send(
+                new MqttPacket.Publish(
+                        "q2/topic",
+                        "only-once".getBytes(StandardCharsets.UTF_8),
+                        2,
+                        33,
+                        false,
+                        false));
+        assertEquals(MqttPacket.Ack.pubRec(33), sender.next());
+        // 未发送 PUBREL 前不应投递
+        sub.expectTimeout(150);
+        // 重传同 packetId 的 PUBLISH（DUP=1）：仍只回 PUBREC，不重复存/不投递
+        sender.send(
+                new MqttPacket.Publish(
+                        "q2/topic",
+                        "only-once".getBytes(StandardCharsets.UTF_8),
+                        2,
+                        33,
+                        true,
+                        false));
+        assertEquals(MqttPacket.Ack.pubRec(33), sender.next());
+        sender.closeQuietly();
+        Thread.sleep(200);
+
+        // 重连 cleanSession=false（sessionPresent=true）后再发 PUBREL，应收到 PUBCOMP 且只投递一次
+        RawClient sender2 = newClient(server);
+        MqttPacket.ConnAck c = sender2.connect("q2-sender", null, null, false, 60, null);
+        assertTrue(c.sessionPresent());
+        sender2.send(MqttPacket.Ack.pubRel(33));
+        assertEquals(MqttPacket.Ack.pubComp(33), sender2.next());
+        MqttPacket.Publish delivered = assertInstanceOf(MqttPacket.Publish.class, sub.next());
+        assertEquals("only-once", payloadText(delivered));
+        // 重复 PUBREL 不重复投递
+        sender2.send(MqttPacket.Ack.pubRel(33));
+        assertEquals(MqttPacket.Ack.pubComp(33), sender2.next());
+        sub.expectTimeout(200);
+    }
+
+    @Test
+    void offlineQueueHonorsMaxLimitAndSessionExpiryCleansUp() throws Exception {
+        MqttServer server =
+                startServer(MqttBrokerConfig.defaults().withMaxOfflineMessages(2), null);
+        RawClient sub = newClient(server);
+        sub.connect("limit-c", null, null, false, 60, null);
+        sub.subscribe("limit/t", 1);
+        sub.closeQuietly();
+        Thread.sleep(200);
+
+        RawClient pub = newClient(server);
+        pub.connect("limit-pub", null, null, true, 60, null);
+        for (String m : List.of("one", "two", "three")) {
+            pub.publishQos("limit/t", m, 1, 31);
+        }
+        RawClient again = newClient(server);
+        assertTrue(again.connect("limit-c", null, null, false, 60, null).sessionPresent());
+        MqttPacket.Publish r1 = assertInstanceOf(MqttPacket.Publish.class, again.next());
+        assertEquals("two", payloadText(r1));
+        MqttPacket.Publish r2 = assertInstanceOf(MqttPacket.Publish.class, again.next());
+        assertEquals("three", payloadText(r2));
+        again.send(MqttPacket.Ack.pubAck(r1.packetId()));
+        again.send(MqttPacket.Ack.pubAck(r2.packetId()));
+
+        // 会话过期：配置短过期时间，离线后超过过期再重连应 sessionPresent=false
+        MqttServer expiring =
+                startServer(MqttBrokerConfig.defaults().withSessionExpiryMillis(150), null);
+        RawClient e1 = newClient(expiring);
+        e1.connect("expire-c", null, null, false, 60, null);
+        e1.subscribe("expire/t", 1);
+        e1.closeQuietly();
+        Thread.sleep(450);
+        RawClient e2 = newClient(expiring);
+        assertFalse(
+                e2.connect("expire-c", null, null, false, 60, null).sessionPresent(),
+                "过期持久会话应已被清理");
+        e2.expectTimeout(200);
+    }
+
     private MqttServer startServer(MqttBrokerConfig config, MqttServerListener listener) {
         MqttServer s = new MqttServer(config.withPort(0));
         if (listener != null) s.addListener(listener);
@@ -306,6 +527,10 @@ class MqttBrokerIntegrationTest {
 
     private static byte[] hexBytes(String s) {
         return HexFormat.of().parseHex(s);
+    }
+
+    private static String payloadText(MqttPacket.Publish p) {
+        return new String(p.payload(), StandardCharsets.UTF_8);
     }
 
     private static final class RawClient {
@@ -350,6 +575,23 @@ class MqttBrokerIntegrationTest {
         MqttPacket next() throws IOException {
             assertFalse(rawConsumed, "已读取原始字节，请统一使用一种读取方式");
             return MqttPacketCodec.decode(buffered, MAX);
+        }
+
+        void subscribe(String topic, int qos) throws IOException {
+            send(new MqttPacket.Subscribe(1, List.of(new MqttPacket.TopicFilter(topic, qos))));
+            assertInstanceOf(MqttPacket.SubAck.class, next());
+        }
+
+        void publishQos(String topic, String payload, int qos, int packetId) throws IOException {
+            send(
+                    new MqttPacket.Publish(
+                            topic,
+                            payload.getBytes(StandardCharsets.UTF_8),
+                            qos,
+                            packetId,
+                            false,
+                            false));
+            assertEquals(MqttPacket.Ack.pubAck(packetId), next());
         }
 
         byte[] readRaw(int n) throws IOException {

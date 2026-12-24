@@ -1,5 +1,6 @@
 package io.github.lincanyitse.telafati.mqtt.client;
 
+import io.github.lincanyitse.telafati.mqtt.ConfirmStatus;
 import io.github.lincanyitse.telafati.mqtt.MqttTopics;
 import io.github.lincanyitse.telafati.mqtt.codec.MqttPacket;
 import io.github.lincanyitse.telafati.mqtt.codec.MqttPacketCodec;
@@ -27,11 +28,35 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import javax.net.ssl.SSLSocket;
 
-/** 纯 JDK 实现的 MQTT 3.1.1 客户端。 支持 QoS 0/1/2 发布与订阅、KeepAlive 心跳、可选 TLS 与可选指数退避自动重连； 所有写操作经单写锁串行化。 */
+/**
+ * 纯 JDK 实现的 MQTT 3.1.1 客户端。 支持 QoS 0/1/2 发布与订阅、KeepAlive 心跳、可选 TLS 与可选指数退避自动重连； 所有写操作经单写锁串行化。
+ * {@code cleanSession=false} 时支持持久会话：重连若 Broker 回 {@code sessionPresent=true} 则跳过重复订阅并按原 packetId
+ * 重发未确认 PUBLISH（{@code DUP=1}）/PUBREL，否则重新订阅并丢弃旧在途。
+ */
 public final class MqttClient implements AutoCloseable {
 
     private static final System.Logger LOG = System.getLogger(MqttClient.class.getName());
     private static final long KEEP_ALIVE_TIMEOUT_MS_PER_SECOND = 1500L;
+
+    /** 客户端出站在途状态：QoS 1 等 PUBACK；QoS 2 等 PUBREC 后转 PUBREL 等 PUBCOMP。 */
+    private static final class ClientOutbound {
+        final MqttPacket.Publish publish;
+        final int qos;
+        final boolean retain;
+        ConfirmStatus stage;
+
+        ClientOutbound(MqttPacket.Publish publish, int qos, boolean retain, ConfirmStatus stage) {
+            this.publish = publish;
+            this.qos = qos;
+            this.retain = retain;
+            this.stage = stage;
+        }
+
+        MqttPacket.Publish publishPacket(int packetId, boolean dup) {
+            return new MqttPacket.Publish(
+                    publish.topic(), publish.payload(), qos, packetId, dup, retain);
+        }
+    }
 
     private final MqttClientOptions options;
     private final ReentrantLock writeLock = new ReentrantLock();
@@ -43,6 +68,8 @@ public final class MqttClient implements AutoCloseable {
             new ConcurrentHashMap<>();
     private final ConcurrentMap<Integer, CompletableFuture<Boolean>> ackFutures =
             new ConcurrentHashMap<>();
+    private final ConcurrentMap<Integer, ClientOutbound> outboundInflight =
+            new ConcurrentHashMap<>();
     private final ConcurrentMap<Integer, MqttPacket.Publish> inboundQos2 =
             new ConcurrentHashMap<>();
     private final Map<String, Integer> subscriptions = new ConcurrentHashMap<>();
@@ -51,6 +78,7 @@ public final class MqttClient implements AutoCloseable {
     private volatile InputStream in;
     private volatile OutputStream out;
     private volatile boolean connected;
+    private volatile boolean sessionPresent;
     private volatile long connectionGeneration;
     private volatile BiConsumer<String, byte[]> messageListener;
     private volatile ScheduledExecutorService scheduler;
@@ -84,6 +112,13 @@ public final class MqttClient implements AutoCloseable {
     }
 
     /**
+     * @return 最近一次 CONNACK 是否表明 Broker 恢复了既有会话（{@code cleanSession=true} 时恒为 {@code false}）
+     */
+    public boolean sessionPresent() {
+        return sessionPresent;
+    }
+
+    /**
      * 设置下行 PUBLISH 消息监听回调（收到订阅主题消息时触发；参数为 topic 与 payload 字节）。
      *
      * @param listener 回调（{@code null} 清除）
@@ -93,12 +128,14 @@ public final class MqttClient implements AutoCloseable {
     }
 
     /**
-     * 同步连接 Broker 并完成 CONNECT/CONNACK 握手；若已配置订阅表会自动恢复订阅。
+     * 同步连接 Broker 并完成 CONNECT/CONNACK 握手：若 {@code cleanSession=false} 且 Broker 回 {@code
+     * sessionPresent=true}，跳过重复订阅而重发未确认在途消息；否则按订阅表恢复订阅。
      *
      * @throws IOException 网络连接或握手读写失败
      * @throws IllegalStateException 被 Broker 拒绝或连接超时/已关闭
      */
     public void connect() throws IOException {
+        boolean resumed;
         synchronized (lifecycleLock) {
             if (closed.get()) throw new IllegalStateException("MqttClient 已关闭，不能重新连接");
             if (isConnected()) return;
@@ -156,6 +193,8 @@ public final class MqttClient implements AutoCloseable {
                                     + describeReturnCode(connAck.returnCode()));
                 }
 
+                resumed = !options.cleanSession() && connAck.sessionPresent();
+                this.sessionPresent = resumed;
                 this.socket = s;
                 this.in = sin;
                 this.out = sout;
@@ -173,15 +212,46 @@ public final class MqttClient implements AutoCloseable {
             }
         }
 
-        // 重连成功后恢复既有订阅（在 lifecycleLock 外执行避免重订阅阻塞占用生命周期锁）
-        for (Map.Entry<String, Integer> e : subscriptions.entrySet()) {
+        // 在 lifecycleLock 外执行恢复流程，避免阻塞占用生命周期锁
+        if (resumed) {
+            // Broker 保留会话：跳过重复 SUBSCRIBE，按原 packetId 重发在途 PUBLISH(dup=1)/PUBREL
+            resendOutboundInflight();
+        } else {
+            // Broker 未保留会话：丢弃旧出站/入站状态并重新订阅
+            discardSessionState();
+            for (Map.Entry<String, Integer> e : subscriptions.entrySet()) {
+                try {
+                    subscribeInternal(
+                            List.of(new MqttPacket.TopicFilter(e.getKey(), e.getValue())), false);
+                } catch (RuntimeException ex) {
+                    LOG.log(
+                            System.Logger.Level.WARNING,
+                            "重连后恢复订阅失败 topic=" + e.getKey() + ": " + ex.getMessage());
+                }
+            }
+        }
+    }
+
+    private void discardSessionState() {
+        outboundInflight.clear();
+        inboundQos2.clear();
+    }
+
+    private void resendOutboundInflight() {
+        for (Map.Entry<Integer, ClientOutbound> e : outboundInflight.entrySet()) {
+            int pid = e.getKey();
+            ClientOutbound out = e.getValue();
             try {
-                subscribeInternal(
-                        List.of(new MqttPacket.TopicFilter(e.getKey(), e.getValue())), false);
+                if (out.stage == ConfirmStatus.PUBREL) {
+                    sendPacket(MqttPacket.Ack.pubRel(pid));
+                } else {
+                    sendPacket(out.publishPacket(pid, true));
+                }
             } catch (RuntimeException ex) {
                 LOG.log(
                         System.Logger.Level.WARNING,
-                        "重连后恢复订阅失败 topic=" + e.getKey() + ": " + ex.getMessage());
+                        "重连后重发在途消息失败 packetId=" + pid + ": " + ex.getMessage());
+                break;
             }
         }
     }
@@ -291,8 +361,13 @@ public final class MqttClient implements AutoCloseable {
         int pid = nextPacketId();
         CompletableFuture<Boolean> future = new CompletableFuture<>();
         ackFutures.put(pid, future);
+        MqttPacket.Publish pkt = new MqttPacket.Publish(topic, data, qos, pid, false, retain);
+        outboundInflight.put(
+                pid,
+                new ClientOutbound(
+                        pkt, qos, retain, qos == 1 ? ConfirmStatus.PUBLISH : ConfirmStatus.PUBREC));
         try {
-            sendPacket(new MqttPacket.Publish(topic, data, qos, pid, false, retain));
+            sendPacket(pkt);
             future.get(options.connectTimeoutMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -301,6 +376,7 @@ public final class MqttClient implements AutoCloseable {
             throw new IllegalStateException(
                     "MQTT PUBLISH 失败: " + rootMessage(e.getCause()), e.getCause());
         } catch (TimeoutException e) {
+            outboundInflight.remove(pid);
             throw new IllegalStateException("MQTT PUBLISH 等待确认超时（qos=" + qos + "）", e);
         } finally {
             ackFutures.remove(pid);
@@ -329,6 +405,9 @@ public final class MqttClient implements AutoCloseable {
             cancelHeartbeat();
             closeSocketOnly();
             failPending(new IllegalStateException("MQTT 客户端主动断开"));
+            if (options.cleanSession()) {
+                discardSessionState();
+            }
         }
     }
 
@@ -336,6 +415,7 @@ public final class MqttClient implements AutoCloseable {
     public void close() {
         if (!closed.compareAndSet(false, true)) return;
         disconnect();
+        discardSessionState();
         ScheduledExecutorService sch = scheduler;
         if (sch != null) sch.shutdownNow();
     }
@@ -382,10 +462,15 @@ public final class MqttClient implements AutoCloseable {
             int pid = a.packetId();
             switch (a.type()) {
                 case PUBACK, PUBCOMP -> {
+                    outboundInflight.remove(pid);
                     CompletableFuture<Boolean> f = ackFutures.remove(pid);
                     if (f != null) f.complete(Boolean.TRUE);
                 }
-                case PUBREC -> sendPacket(MqttPacket.Ack.pubRel(pid));
+                case PUBREC -> {
+                    ClientOutbound out = outboundInflight.get(pid);
+                    if (out != null) out.stage = ConfirmStatus.PUBREL;
+                    sendPacket(MqttPacket.Ack.pubRel(pid));
+                }
                 case PUBREL -> {
                     MqttPacket.Publish stored = inboundQos2.remove(pid);
                     sendPacket(MqttPacket.Ack.pubComp(pid));
@@ -423,7 +508,12 @@ public final class MqttClient implements AutoCloseable {
             connectionGeneration++;
             cancelHeartbeat();
             closeSocketOnly();
-            failPending(new IllegalStateException("MQTT 连接已断开"));
+            // 持久会话且将自动重连时保留 outboundInflight/inboundQos2 与等待中的 ackFutures，
+            // 重连后按 sessionPresent 续发或丢弃；否则立即失败待确认请求并清空状态。
+            boolean keepSessionState =
+                    !options.cleanSession() && options.autoReconnect() && !closed.get();
+            failPending(new IllegalStateException("MQTT 连接已断开"), keepSessionState);
+            if (!keepSessionState) discardSessionState();
             shouldReconnect = options.autoReconnect() && !closed.get();
         }
         if (shouldReconnect) scheduleReconnect(1_000L);
@@ -543,11 +633,17 @@ public final class MqttClient implements AutoCloseable {
         if (s != null) closeQuietly(s);
     }
 
-    private void failPending(Throwable error) {
+    private void failPending(Throwable error, boolean keepAckFutures) {
         for (CompletableFuture<?> f : subAckFutures.values()) f.completeExceptionally(error);
         subAckFutures.clear();
-        for (CompletableFuture<?> f : ackFutures.values()) f.completeExceptionally(error);
-        ackFutures.clear();
+        if (!keepAckFutures) {
+            for (CompletableFuture<?> f : ackFutures.values()) f.completeExceptionally(error);
+            ackFutures.clear();
+        }
+    }
+
+    private void failPending(Throwable error) {
+        failPending(error, false);
     }
 
     private static int readTimeoutFor(int keepAliveSeconds) {

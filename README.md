@@ -118,7 +118,7 @@ flowchart TB
 | --- | --- | --- |
 | `tela-fati-bom` | 统一管理全部模块与 sherpa / JNA 版本坐标 | —（仅 BOM） |
 | `tela-fati-core` | `TelaEngine`、事件模型（含工具调用 `ToolCallEvent`）、PCM/WAV、麦克风/扬声器、`Flow` 工具、`SentenceSplitter`、自研 `Json` | **无** |
-| `tela-fati-mqtt` | 自研纯 JDK MQTT 3.1.1 报文编解码、内嵌 Broker（认证/订阅/QoS/KeepAlive/遗嘱）与客户端 | **无** |
+| `tela-fati-mqtt` | 自研纯 JDK MQTT 3.1.1 报文编解码、内嵌 Broker（认证/订阅/QoS/KeepAlive/遗嘱、内存持久会话与在途消息指数退避重试）与客户端（含持久会话重连重发） | **无** |
 | `tela-fati-vad` | `VadEngine` / `StreamingVadEngine` / `KeywordSpotter` SPI + 零模型 `AdaptiveVadEngine` | **无**（依赖 `core`） |
 | `tela-fati-asr` | `AsrEngine` / `StreamingAsrEngine` SPI | **无** |
 | `tela-fati-llm` | `LlmEngine` / `StreamingLlmEngine` SPI | **无** |

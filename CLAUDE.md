@@ -60,7 +60,7 @@ config/checkstyle/            Checkstyle 规则与精确豁免清单（suppressi
 scripts/                      build-native(.sh/.ps1，PS1 支持 -Arch)、install-sherpa-onnx(.sh/.ps1)、package-native-classifiers.sh、check-docs.sh
 tela-fati-bom/                依赖坐标统一管理（含 sherpa 各平台 native jar 坐标）
 tela-fati-core/               引擎基接口 TelaEngine、事件模型（含 ToolCallEvent）、PCM/WAV、麦克风/扬声器、Flow 工具、SentenceSplitter、Json
-tela-fati-mqtt/               自研纯 JDK MQTT 3.1.1 编解码（mqtt.codec）+ 内嵌 Broker（mqtt.broker）+ 客户端（mqtt.client）
+tela-fati-mqtt/               自研纯 JDK MQTT 3.1.1 编解码（mqtt.codec）+ 内嵌 Broker（mqtt.broker，内存持久会话 + 在途指数退避重试）+ 客户端（mqtt.client）
 tela-fati-vad/                VadEngine / StreamingVadEngine / KeywordSpotter SPI、内置零模型 AdaptiveVadEngine
 tela-fati-asr/                AsrEngine / StreamingAsrEngine SPI（纯接口）
 tela-fati-llm/                LlmEngine / StreamingLlmEngine SPI（纯接口）

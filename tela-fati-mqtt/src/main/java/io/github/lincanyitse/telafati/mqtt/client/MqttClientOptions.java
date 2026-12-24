@@ -120,6 +120,27 @@ public record MqttClientOptions(
     }
 
     /**
+     * 返回设置是否启用清理会话后的新配置（{@code false} 表示持久会话：断连后 Broker 保留订阅与离线消息）。
+     *
+     * @param enabled 是否清理会话（true 为临时会话）
+     * @return 新配置
+     */
+    public MqttClientOptions withCleanSession(boolean enabled) {
+        return new MqttClientOptions(
+                host,
+                port,
+                clientId,
+                username,
+                password,
+                enabled,
+                keepAliveSeconds,
+                will,
+                connectTimeoutMillis,
+                autoReconnect,
+                sslSocketFactory);
+    }
+
+    /**
      * 返回设置是否自动重连后的新配置。
      *
      * @param enabled 是否自动重连

@@ -42,7 +42,13 @@ public final class MqttPacketCodec {
     public static byte[] encode(MqttPacket packet) {
         if (packet == null) throw new IllegalArgumentException("packet 不能为 null");
         int flags;
-        ByteArrayOutputStream body = new ByteArrayOutputStream(128);
+        ByteArrayOutputStream body;
+        if (packet instanceof MqttPacket.Publish p) {
+            byte[] rawPayload = p.rawPayload();
+            body = new ByteArrayOutputStream(p.topic().length() * 2 + 4 + rawPayload.length);
+        } else {
+            body = new ByteArrayOutputStream(128);
+        }
 
         if (packet instanceof MqttPacket.Connect c) {
             if (c.password() != null && c.username() == null) {
@@ -89,7 +95,7 @@ public final class MqttPacketCodec {
             flags = (p.qos() << 1) | (p.dup() ? 0x08 : 0) | (p.retain() ? 0x01 : 0);
             writeUtf8(body, p.topic());
             if (p.qos() > 0) writeU16(body, p.packetId());
-            byte[] payload = p.payload();
+            byte[] payload = p.rawPayload();
             body.write(payload, 0, payload.length);
         } else if (packet instanceof MqttPacket.Ack a) {
             writeU16(body, a.packetId());

@@ -20,8 +20,8 @@
 - 不依赖 Netty、Lombok、slf4j、Spring、Jackson；日志使用 JDK 内置 `java.lang.System.Logger`。
 - 网络层基于 `java.net.Socket` / `ServerSocket` / `DatagramSocket`，利用 Java 21 虚拟线程（`Thread.ofVirtual()` 与 `Executors.newVirtualThreadPerTaskExecutor()`）处理阻塞读写。
 - 支持 **MQTT 3.1.1（协议名 `MQTT`、协议级别 `4`）**。收到其它协议级别（如 MQTT 5 level 5）时，Broker 回 `CONNACK` 返回码 `1` 后关闭连接，避免与 MQTT 5 Properties 字段半兼容错位。
-- 设计分层（报文 codec / Broker 仓储与状态机 / Client）参考了作者自有早期项目 JavIoT Nexus（`iot-nexus`）的分层思想，报文编解码与网络实现为纯 JDK 重写，并在重写中修正了旧实现的若干 MQTT 3.1.1 规范细节（通配符父级匹配、`SUBACK` 等长保序、`UNSUBACK` 仅 2 字节 packetId、投递 QoS 取 `min`、每个目标连接独立 packetId、同 clientId 重连原子接管与身份安全清理、`sessionPresent` 恒 false、单连接写锁防帧交错、密码不打印）。
-- **会话模型为内存会话**：不支持跨 TCP 断连的离线消息持久化与 `sessionPresent=true` 恢复；离线保留消息存储（retained store）亦未实现（向既有订阅转发实时消息时按规范将 `retain` 置 0）。
+- 设计分层（报文 codec / Broker 仓储与状态机 / Client）参考了作者自有早期项目 JavIoT Nexus（`iot-nexus`）的分层思想，报文编解码与网络实现为纯 JDK 重写，并在重写中修正了旧实现的若干 MQTT 3.1.1 规范细节（通配符父级匹配、`SUBACK` 等长保序、`UNSUBACK` 仅 2 字节 packetId、投递 QoS 取 `min`、每个目标连接独立 packetId、同 clientId 重连原子接管与身份安全清理、单连接写锁防帧交错、密码不打印）。
+- **会话模型为内存持久会话**：`cleanSession=false` 会话跨 TCP 断连保留订阅、在途 QoS 1/2 状态与有界离线消息队列，重连时回 `sessionPresent=true` 并按原 packetId 重发未确认 `PUBLISH`（`DUP=1`）/`PUBREL`；连接内对未确认 QoS 1/2 消息做指数退避重传。**Broker 进程重启后不保留任何会话状态（无磁盘落盘）**；离线保留消息存储（retained store）未实现（向既有订阅转发实时消息时按规范将 `retain` 置 0）。
 
 ### 为什么 UDP 音频走 MQTT 而不是 `/xiaozhi/v1/` WebSocket？
 
@@ -50,7 +50,7 @@
 
 | 类型 | 作用 |
 | --- | --- |
-| `MqttBrokerConfig` | 不可变 record 配置：`bindAddress`（默认 `0.0.0.0`）、`port`（默认 1883，`0` 为随机端口）、`maxPacketSize`（默认 1 MiB）、`maxConnections`（默认 1024）、`authenticator`、`connectTimeoutMillis`（默认 10000） |
+| `MqttBrokerConfig` | 不可变 record 配置：`bindAddress`（默认 `0.0.0.0`）、`port`（默认 1883，`0` 为随机端口）、`maxPacketSize`（默认 1 MiB）、`maxConnections`（默认 1024）、`authenticator`、`connectTimeoutMillis`（默认 10000）、`maxOfflineMessages`（持久会话离线队列上限，默认 1024，0 不缓存）、`retryIntervalMillis`（默认 5000）、`maxRetryIntervalMillis`（默认 60000）、`maxRetryAttempts`（默认 5，0 不限）、`sessionExpiryMillis`（持久会话离线过期，默认 0 永不过期）；链式方法 `withPort`/`withBindAddress`/`withAuthenticator`/`withMaxOfflineMessages`/`withRetryPolicy`/`withSessionExpiryMillis`，旧 6 参构造器仍可用 |
 | `MqttAuthenticator` | 函数式认证接口 `MqttAuthResult authenticate(MqttAuthContext ctx)`；`MqttAuthResult.allow()` 或 `MqttAuthResult.reject(returnCode, reason)` |
 | `MqttServer` | `start()`（幂等）、`port()`（读取实际端口）、`sessionCount()`、`isRunning()`、`addListener(...)`、`close()`（幂等） |
 | `MqttSession` | 会话句柄：`clientId()`、`remoteAddress()`、`localAddress()`、`isConnected()`、`publish(topic, payload, qos, retain)` **直发 PUBLISH 到该客户端 socket** |
@@ -61,8 +61,9 @@
 行为保证：
 - 首包非 `CONNECT` 立即断开；`KeepAlive > 0` 时读超时为 `1.5 * keepAlive` 秒，超时主动关闭；`PINGREQ` 立即回 `PINGRESP`。
 - 支持 QoS 0/1/2：QoS 1 回 `PUBACK`；QoS 2 收到 `PUBLISH` 存 inflight 回 `PUBREC`，在收到 `PUBREL` 时才投递一次并回 `PUBCOMP`。
-- 向订阅者投递 QoS = `min(publishQos, maxMatchedSubQos)`（同一客户端多个重叠 filter 命中时合并为一条投递），`packetId` 由每个目标连接独立分配；`SUBSCRIBE` / `UNSUBSCRIBE` 返回结果与请求严格等长等序。
-- 同 `clientId` 重连：原子踢掉旧 socket 接管新连接；旧连接的延迟断开清理通过实例身份判断不会误删新会话或新订阅。
+- **持久会话（`cleanSession=false`）与在途重试**：会话断连后保留订阅、在途 QoS 1/2 消息（含入站 QoS 2 待 `PUBREL` 状态）与有界离线队列（超过 `maxOfflineMessages` 丢最旧并 WARN）；重连回 `CONNACK(sessionPresent=true)` 并按原 packetId 重发 `PUBLISH`（`DUP=1`）/`PUBREL`，离线队列按原顺序以新 packetId 下发。连接内未确认消息按 `retryIntervalMillis` 起步、封顶 `maxRetryIntervalMillis` 指数退避重传，超过 `maxRetryAttempts` 丢弃该条并 WARN（不主动断开连接）；在途 id 耗尽时关闭连接。`cleanSession=true` 连接会清空旧持久会话与离线消息并回 `sessionPresent=false`；`sessionExpiryMillis>0` 时后台定期清理离线超期的持久会话。所有状态仅存内存，Broker 重启即丢失。
+- 向订阅者投递 QoS = `min(publishQos, maxMatchedSubQos)`（同一客户端多个重叠 filter 命中时合并为一条投递），`packetId` 由每个目标连接独立分配；`SUBSCRIBE` / `UNSUBSCRIBE` 返回结果与请求严格等长等序。离线持久会话仍参与订阅匹配，命中的 QoS&gt;0 消息入离线队列（QoS 0 不缓存）。
+- 同 `clientId` 重连：原子踢掉旧 socket 接管新连接；旧连接的延迟断开清理通过实例身份判断不会误删新会话或新订阅。持久会话被同 clientId 新连接接管时复用原会话状态（保留在途/离线/入站 QoS 2 与订阅）。
 
 示例（启动随机端口 Broker、配置认证与监听器）：
 
@@ -126,6 +127,7 @@ try (MqttClient client = new MqttClient(opts)) {
 
 补充说明：
 - `subscribe`（同步等 `SUBACK`）、`unsubscribe`（等 `UNSUBACK`）、`publish`（QoS 1 等 `PUBACK`、QoS 2 完成四步握手）内部均按**自增唯一 `packetId`** 关联 Future 匹配确认帧，支持并发调用。
+- **持久会话与在途重发**：`withCleanSession(false)` 时 `sessionPresent()` 返回最近一次 `CONNACK` 的会话标志（`cleanSession=true` 时恒 `false`）；断连且开启 `autoReconnect` 时保留未确认出站消息，重连若 `sessionPresent=true` 则跳过重复 `SUBSCRIBE` 并按原 packetId 重发 `PUBLISH`（`DUP=1`）/`PUBREL`，否则丢弃旧在途并重新订阅。客户端入站 QoS 2 对重复 `PUBLISH`（同 packetId）仅回 `PUBREC` 不重复通知，收到 `PUBREL` 才投递一次并回 `PUBCOMP`。
 - 需要 TLS 时通过 `opts.withSslSocketFactory(SSLSocketFactory.getDefault())`（或自定义工厂）传入，典型 TLS 端口为 8883。
 - `connect()` 被拒绝时抛中文 `IllegalStateException`（含返回码含义说明），异常消息与 `toString()` 绝不包含密码明文。
 

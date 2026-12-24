@@ -188,6 +188,11 @@ public sealed interface MqttPacket
             return payload.clone();
         }
 
+        /** 包内编码用直接访问底层数组（不 clone，调用方不得修改）。 */
+        byte[] rawPayload() {
+            return payload;
+        }
+
         @Override
         public boolean equals(Object o) {
             return o instanceof Publish p
