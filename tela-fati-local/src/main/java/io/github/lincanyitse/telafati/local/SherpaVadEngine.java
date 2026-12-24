@@ -9,17 +9,20 @@ import io.github.lincanyitse.telafati.audio.SpeechSegment;
 import io.github.lincanyitse.telafati.event.VadEvent;
 import io.github.lincanyitse.telafati.vad.StreamingVadEngine;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Flow;
 
-/** 基于 sherpa-onnx Silero VAD 的流式实现（单订阅：同一实例同一时间仅支持一条 VAD 流）。 */
+/** 基于 sherpa-onnx Silero VAD 的流式实现。每次订阅创建独立 {@link Vad}，多路会话互不串音；引擎 {@link #close()} 释放仍存活的实例。 */
 public final class SherpaVadEngine implements StreamingVadEngine {
 
-    private final Vad vad;
+    private final VadModelConfig config;
     private final int sampleRate;
     private final int windowSize;
+    private final Set<VadSubscriber> activeSubscribers = ConcurrentHashMap.newKeySet();
     private volatile boolean running = true;
-    private boolean streamActive;
 
     /**
      * 创建 Silero VAD（默认窗口 512、阈值 0.5、最短静音 0.5s、最短语音 0.25s、最长语音 20s）。
@@ -61,42 +64,25 @@ public final class SherpaVadEngine implements StreamingVadEngine {
                         .setWindowSize(windowSize)
                         .setMaxSpeechDuration(maxSpeechDuration)
                         .build();
-        VadModelConfig config =
+        this.config =
                 VadModelConfig.builder()
                         .setSileroVadModelConfig(silero)
                         .setSampleRate(sampleRate)
                         .setNumThreads(1)
                         .setProvider("cpu")
                         .build();
-        this.vad = new Vad(config);
     }
 
     @Override
     public Flow.Publisher<SpeechSegment> detect(Flow.Publisher<byte[]> audioStream) {
         Objects.requireNonNull(audioStream, "audioStream");
-        return subscriber -> {
-            acquireStream();
-            audioStream.subscribe(new VadSubscriber(subscriber, false));
-        };
+        return subscriber -> audioStream.subscribe(new VadSubscriber(subscriber, false));
     }
 
     @Override
     public Flow.Publisher<VadEvent> detectEvents(Flow.Publisher<byte[]> audioStream) {
         Objects.requireNonNull(audioStream, "audioStream");
-        return subscriber -> {
-            acquireStream();
-            audioStream.subscribe(new VadSubscriber(subscriber, true));
-        };
-    }
-
-    private synchronized void acquireStream() {
-        if (!running) throw new IllegalStateException("SherpaVadEngine 已关闭");
-        if (streamActive) throw new IllegalStateException("SherpaVadEngine 为单订阅 VAD，已有活跃流");
-        streamActive = true;
-    }
-
-    private synchronized void releaseStream() {
-        streamActive = false;
+        return subscriber -> audioStream.subscribe(new VadSubscriber(subscriber, true));
     }
 
     @Override
@@ -115,10 +101,17 @@ public final class SherpaVadEngine implements StreamingVadEngine {
     }
 
     @Override
-    public synchronized void close() {
-        if (!running) return;
-        running = false;
-        vad.release();
+    public void close() {
+        List<VadSubscriber> snapshot;
+        synchronized (this) {
+            if (!running) return;
+            running = false;
+            snapshot = List.copyOf(activeSubscribers);
+        }
+        // 锁外按订阅者各自的 lock 释放：与在途 acceptWaveform 互斥，避免释放后仍被读写导致 native 崩溃
+        for (VadSubscriber sub : snapshot) {
+            sub.release();
+        }
     }
 
     private SpeechSegment toSegment(com.k2fsa.sherpa.onnx.SpeechSegment seg) {
@@ -130,13 +123,21 @@ public final class SherpaVadEngine implements StreamingVadEngine {
     private final class VadSubscriber implements Flow.Subscriber<byte[]> {
         private final Flow.Subscriber<?> downstream;
         private final boolean emitEvents;
+        private final Vad vad;
+        private final Object lock = new Object();
         private byte[] pending = new byte[0];
         private boolean speechActive;
         private boolean terminated;
+        private boolean released;
 
         VadSubscriber(Flow.Subscriber<?> downstream, boolean emitEvents) {
             this.downstream = downstream;
             this.emitEvents = emitEvents;
+            synchronized (SherpaVadEngine.this) {
+                if (!running) throw new IllegalStateException("SherpaVadEngine 已关闭");
+                this.vad = new Vad(config);
+                activeSubscribers.add(this);
+            }
         }
 
         @Override
@@ -150,8 +151,8 @@ public final class SherpaVadEngine implements StreamingVadEngine {
 
                         @Override
                         public void cancel() {
+                            release();
                             subscription.cancel();
-                            releaseStream();
                         }
                     });
             subscription.request(Long.MAX_VALUE);
@@ -159,36 +160,30 @@ public final class SherpaVadEngine implements StreamingVadEngine {
 
         @Override
         public void onNext(byte[] frame) {
-            if (terminated || frame == null || frame.length == 0) return;
-            byte[] merged = PcmFrames.concat(pending, frame);
-            int windowByteCount = frameBytes();
-            int offset = 0;
-            synchronized (SherpaVadEngine.this) {
-                while (!terminated && merged.length - offset >= windowByteCount) {
+            if (frame == null || frame.length == 0) return;
+            synchronized (lock) {
+                if (terminated) return;
+                byte[] merged = PcmFrames.concat(pending, frame);
+                int windowByteCount = frameBytes();
+                int offset = 0;
+                while (merged.length - offset >= windowByteCount) {
                     vad.acceptWaveform(Pcm16.toFloats(merged, offset, windowByteCount));
                     offset += windowByteCount;
-                    drainWindow();
+                    drainWindowLocked();
                 }
+                pending =
+                        offset < merged.length
+                                ? Arrays.copyOfRange(merged, offset, merged.length)
+                                : new byte[0];
             }
-            pending =
-                    offset < merged.length
-                            ? Arrays.copyOfRange(merged, offset, merged.length)
-                            : new byte[0];
         }
 
-        private void drainWindow() {
-            boolean active;
-            synchronized (SherpaVadEngine.this) {
-                active = vad.isSpeechDetected();
-            }
+        private void drainWindowLocked() {
+            boolean active = vad.isSpeechDetected();
             emitActivity(active);
-            while (true) {
-                com.k2fsa.sherpa.onnx.SpeechSegment seg;
-                synchronized (SherpaVadEngine.this) {
-                    if (vad.empty()) break;
-                    seg = vad.front();
-                    vad.pop();
-                }
+            while (!vad.empty()) {
+                com.k2fsa.sherpa.onnx.SpeechSegment seg = vad.front();
+                vad.pop();
                 SpeechSegment speechSegment = toSegment(seg);
                 emit(emitEvents ? VadEvent.segment(speechSegment) : speechSegment);
             }
@@ -206,19 +201,19 @@ public final class SherpaVadEngine implements StreamingVadEngine {
             }
         }
 
-        private void finishStream() {
-            synchronized (SherpaVadEngine.this) {
-                if (!terminated) {
-                    if (pending.length >= 2) vad.acceptWaveform(Pcm16.toFloats(pending));
-                    vad.flush();
-                    drainWindow();
-                    if (speechActive) {
-                        speechActive = false;
-                        if (emitEvents) emit(VadEvent.speechEnd());
-                    }
+        private boolean release() {
+            synchronized (lock) {
+                terminated = true;
+                if (released) return false;
+                released = true;
+                activeSubscribers.remove(this);
+                try {
+                    vad.release();
+                } catch (Throwable ignored) {
+                    // 关闭阶段忽略 native Vad 释放异常
                 }
+                return true;
             }
-            releaseStream();
         }
 
         @SuppressWarnings("unchecked")
@@ -228,20 +223,22 @@ public final class SherpaVadEngine implements StreamingVadEngine {
 
         @Override
         public void onError(Throwable throwable) {
-            if (terminated) return;
-            terminated = true;
-            releaseStream();
-            downstream.onError(throwable);
+            if (release()) downstream.onError(throwable);
         }
 
         @Override
         public void onComplete() {
-            if (terminated) return;
-            finishStream();
-            if (!terminated) {
-                terminated = true;
-                downstream.onComplete();
+            synchronized (lock) {
+                if (terminated) return;
+                if (pending.length >= 2) vad.acceptWaveform(Pcm16.toFloats(pending));
+                vad.flush();
+                drainWindowLocked();
+                if (speechActive) {
+                    speechActive = false;
+                    if (emitEvents) emit(VadEvent.speechEnd());
+                }
             }
+            if (release()) downstream.onComplete();
         }
     }
 }

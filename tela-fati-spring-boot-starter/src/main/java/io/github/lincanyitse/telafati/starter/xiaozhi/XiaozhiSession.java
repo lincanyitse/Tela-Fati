@@ -271,7 +271,14 @@ final class XiaozhiSession {
         }
         if (manualCollecting) {
             synchronized (this) {
-                if (manualCollecting) manualBuffer.write(pcm, 0, pcm.length);
+                if (manualCollecting) {
+                    int maxBytes = Math.max(uplinkRate, 1) * 2 * 60;
+                    if (manualBuffer.size() + pcm.length > maxBytes) {
+                        LOGGER.warn("xiaozhi 手动模式音频缓冲超过 60 秒，丢弃后续帧");
+                    } else {
+                        manualBuffer.write(pcm, 0, pcm.length);
+                    }
+                }
             }
         } else if (mode != Mode.MANUAL) {
             if (mode == Mode.REALTIME && !wakeGate.accept(pcm)) return;
@@ -330,9 +337,10 @@ final class XiaozhiSession {
                                     wakeGate.setConversing(true);
                                     beginResponse();
                                 },
-                                () -> {
-                                    wakeGate.setConversing(false);
-                                    endResponse();
+                                this::onTurnEnd,
+                                err -> {
+                                    LOGGER.warn("xiaozhi 回合失败: {}", err.toString());
+                                    onTurnEnd();
                                 }))
                 .subscribe(
                         new Flow.Subscriber<>() {
@@ -389,6 +397,11 @@ final class XiaozhiSession {
         DownlinkSession next = new DownlinkSession();
         downlink = next;
         next.start();
+    }
+
+    private void onTurnEnd() {
+        wakeGate.setConversing(false);
+        endResponse();
     }
 
     private synchronized void endResponse() {
@@ -558,19 +571,25 @@ final class XiaozhiSession {
         }
     }
 
-    synchronized void close() {
-        if (closed) return;
-        closed = true;
-        try {
-            mic.close();
-        } catch (Throwable ignored) {
-            // 关闭阶段忽略 publisher 异常
+    void close() {
+        Flow.Subscription ans;
+        Flow.Subscription vadSub;
+        DownlinkSession dl;
+        synchronized (this) {
+            if (closed) return;
+            closed = true;
+            try {
+                mic.close();
+            } catch (Throwable ignored) {
+                // 关闭阶段忽略 publisher 异常
+            }
+            ans = answerSubscription;
+            vadSub = vadPipelineSubscription;
+            dl = downlink;
         }
-        Flow.Subscription ans = answerSubscription;
+        // 锁外取消订阅：VAD cancel 可能回调进本会话，避免与会话锁互锁
         if (ans != null) ans.cancel();
-        Flow.Subscription vadSub = vadPipelineSubscription;
         if (vadSub != null) vadSub.cancel();
-        DownlinkSession dl = downlink;
         if (dl != null) dl.abortAndSendTtsStopOnce();
         decoder.close();
         wakeGate.close();

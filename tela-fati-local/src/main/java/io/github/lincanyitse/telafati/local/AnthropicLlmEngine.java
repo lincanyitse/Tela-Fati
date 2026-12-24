@@ -117,7 +117,6 @@ public final class AnthropicLlmEngine implements StreamingLlmEngine {
 
     @Override
     public Flow.Publisher<TelaFatiEvent> chatStream(String prompt, Map<String, Object> options) {
-        Objects.requireNonNull(prompt, "prompt");
         HttpRequest.Builder builder =
                 HttpRequest.newBuilder()
                         .uri(endpoint)
@@ -176,7 +175,14 @@ public final class AnthropicLlmEngine implements StreamingLlmEngine {
                 }
             }
         }
-        messages.add(Map.of("role", "user", "content", prompt));
+        // prompt=null 且 messages 非空：纯上下文续轮（Realtime 手动/工具模式），不再追加空 user 消息
+        if (prompt != null) {
+            messages.add(Map.of("role", "user", "content", prompt));
+        }
+        if (messages.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "请求 messages 为空：prompt 为 null 时 options.messages 须含非空 user/assistant 消息");
+        }
         if (!systemParts.isEmpty()) payload.put("system", String.join("\n", systemParts));
         payload.put("messages", messages);
         payload.put("stream", true);

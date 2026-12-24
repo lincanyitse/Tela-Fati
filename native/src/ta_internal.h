@@ -2,6 +2,7 @@
 #define TA_INTERNAL_H
 
 #include "tela_audio.h"
+#include <stddef.h>
 #include <stdint.h>
 #include <stdarg.h>
 

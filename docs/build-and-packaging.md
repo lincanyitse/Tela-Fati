@@ -125,7 +125,7 @@ CMake 选项（默认值都在 `native/CMakeLists.txt` 中用 `option(...)` 声�
 
 | 选项 | 默认 | 关闭效果 |
 | --- | --- | --- |
-| `TA_WITH_OPUS` | `ON` | 不编译 Opus 编解码（`ta_has_codec(TA_CODEC_OPUS, ...)` 返回 0） |
+| `TA_WITH_OPUS` | `ON` | 关闭后不链接 libopus；`ta_opus.c` 仍参与编译，创建 Opus 句柄会失败。当前版本请保持默认 `ON` |
 | `TA_WITH_SPEEX` | `ON` | 同时关闭 Speex 编解码与 **SpeexDSP**（重采样器 SpeexDSP 后端与 `PcmPreprocessor` 预处理依赖 SpeexDSP！关闭后 `TA_RESAMPLE_AUTO` 只能用 soxr，预处理不可用） |
 | `TA_WITH_SOXR` | `ON` | 关闭 libsoxr 重采样后端（LGPL 组件），`TA_RESAMPLE_AUTO` 自动回退到 SpeexDSP 重采样 |
 | `TA_WITH_LAME` | `ON` | 关闭 libmp3lame MP3 编码（LGPL 组件）；**MP3 解码（minimp3，CC0）依然保留可用** |
@@ -208,7 +208,7 @@ Windows PowerShell 用户也有对应的 `scripts/install-sherpa-onnx.ps1`，参
 
 ## JAR 内嵌 Native 打包机制
 
-`tela-fati-codec/pom.xml` 通过 Maven `<resources>` 把 `native/build/` 根目录下的动态库直接打进 `tela-fati-codec-1.0-SNAPSHOT.jar`：
+`tela-fati-codec/pom.xml` 通过 Maven `<resources>` 把 `native/build/` 根目录下的动态库直接打进 `tela-fati-codec-1.0.0-rc1.jar`：
 
 ```xml
 <resource>
@@ -259,9 +259,9 @@ flowchart TD
 2. **开发目录提示** `-Dtela.audio.native.dev.dir=<目录>`：在该目录及 `Release/` 子目录下寻找当前平台库文件；找到即加载，找不到继续下一步。
 3. **工作区自动发现**：从当前工作目录 `user.dir` 开始逐级向父目录查找（最多 5 层），查找 `<cwd>/native/build/<libFile>` 和 `<cwd>/native/build/Release/<libFile>`。因此在仓库根目录、任意子模块目录（`tela-fati-codec` 等，深度 1 级）或下一级子目录里启动 Java / JUnit 都能自动找到刚编好的原生库。
 4. **JAR 内嵌资源自解压**：读取 classpath 资源 `/native/<platformId>/<libFile>`：
-   - 解压目标目录为 `${java.io.tmpdir}/tela-audio-native/<ABI_VERSION_HEX>/<platformId>/`（例如 `C:\Users\...\AppData\Local\Temp\tela-audio-native\1.0.0\windows-x86_64\tela_audio.dll`）；
+   - 解压目标目录为 `${java.io.tmpdir}/tela-audio-native/<ABI_VERSION_HEX>/<contentHash>/<platformId>/`（`contentHash` 为 JAR 内原生库 SHA-256 的前 16 个十六进制字符，同 ABI 升级后不会误用旧库）；
    - 若目标文件尚不存在：先复制到带当前进程 PID 后缀的临时文件 `tela_audio.dll.<pid>.tmp`，再尝试 `ATOMIC_MOVE + REPLACE_EXISTING` 原子改名为目标文件（不支持原子文件系统时回退普通 `REPLACE_EXISTING` move）。若改名时 Windows 提示文件已被另一个并发启动的 JVM 锁定，则删除自己的临时文件并直接复用已落盘的那份——**多进程同时首次启动同一 fat jar 不会互相踩坏 DLL**。
-   - 若目标文件已存在则直接使用（注意：如果同版本号下你手动覆盖替换了 JAR 内 native 二进制但忘了 `clean` 重打，或者临时目录里残留了旧副本，可删除 `${java.io.tmpdir}/tela-audio-native/` 后重跑）。
+   - 若目标文件已存在则直接使用：缓存目录带二进制内容哈希，只有完全相同的 native 二进制才共享同一缓存目录，同 ABI 重编后也不会误用旧副本（无需手动清缓存）。
 5. **系统库路径兜底**：`System.loadLibrary("tela_audio")`（等价查找 `java.library.path` 中的 `libtela_audio.so` / `tela_audio.dll` 等），再用 `NativeLibrary.getInstance("tela_audio")` 获取句柄供 Direct Mapping 注册。
 
 第 4/5 步得到库句柄后，统一执行 `Native.register(TelaAudioLibrary.class, lib)`（JNA Direct Mapping），随后立刻调用 `TelaAudioLibrary.ta_abi_version()` 与 Java `ABI_VERSION`（`0x00010000`）比对：不一致立即抛 `UnsatisfiedLinkError`，错误信息明确指出 `native=0x...` 与 `java=0x...`，提示你重新构建 native 库（常见于：拉取了新代码只跑了 `mvn test` 而没重跑 `build-native`）。
@@ -292,7 +292,7 @@ flowchart TD
 1. **单平台自包含 jar / fat jar（日常开发默认）**：
    在目标平台上运行 `scripts/build-native.sh` 后执行 `./mvnw clean package`，`tela-fati-codec` 主 jar 内自带 `/native/<当前平台>/...`。把 `tela-fati-examples` 打出的 fat jar 拷到同 OS/同 CPU 架构的另一台机器（无需源码、无需 cmake、无需安装任何 C 依赖），直接运行：
    ```bash
-   java --enable-native-access=ALL-UNNAMED -jar tela-fati-examples-1.0-SNAPSHOT.jar --tela.fati.demo.codec=true
+   java --enable-native-access=ALL-UNNAMED -jar tela-fati-examples-1.0.0-rc1.jar --tela.fati.demo.codec=true
    ```
    应用会把 `tela_audio` 释放到临时目录并加载运行。
 2. **Maven `classifier` 平台包与全平台合一 `all` 包（跨平台分发推荐）**：
@@ -323,7 +323,7 @@ flowchart TD
      </dependency>
      -->
      ```
-     运行时 `NativeAudio` **零改动**：第 4 步从 classpath 读取 `/native/<当前平台>/<lib>` 并原子解压到 `${java.io.tmpdir}/tela-audio-native/<ABI_HEX>/<platformId>/` 加载。由于 `<classifier>` 依赖仍共用主 POM，`tela-fati-core` 与 `jna` 传递依赖照常解析。
+     运行时 `NativeAudio` **零改动**：第 4 步从 classpath 读取 `/native/<当前平台>/<lib>` 并原子解压到 `${java.io.tmpdir}/tela-audio-native/<ABI_HEX>/<contentHash>/<platformId>/` 加载。由于 `<classifier>` 依赖仍共用主 POM，`tela-fati-core` 与 `jna` 传递依赖照常解析。
    - **sherpa 本地模型全平台 fat jar 说明**：`classifier=all` 解决的是自研 `tela_audio` 编解码库的全平台分发；若还要在**同一个 examples fat jar** 里运行全平台 **sherpa-onnx 本地模型推理**，仍需在打包 examples 时加 `-Pall-natives`（先执行 `bash scripts/install-sherpa-onnx.sh all`）。GitHub Releases 里的 `-all` examples fat jar 内嵌了全 6 平台 `tela_audio`（编解码演示跨平台可跑），sherpa native 仍默认带构建平台版本以控制体积。
 3. **外置 native 目录 + JVM 参数（便于热替换与多进程共享）**：
    分发一个包含 `native-bin/windows-x86_64/tela_audio.dll` 等目录的压缩包，启动脚本显式传：
@@ -348,7 +348,7 @@ flowchart TD
    git push origin v1.0.0
    ```
 
-   > **发正式版前请注意**：产物文件名会使用 tag 名（如 `v1.0.0`），但 jar 文件名与 `pom.xml` 内部版本仍取各模块 `pom.xml` 中的 `<version>`（当前为 `1.0-SNAPSHOT`）。发布正式版前请先将根 `pom.xml`、各子模块 `pom.xml` 及 BOM 引用中的版本改为对应的正式版本号（如 `1.0.0`）并跑通 `verify` 后再打 tag，避免发布带 `-SNAPSHOT` 内部版本号的正式包。
+   > **发版前请注意**：产物文件名会使用 tag 名（如 `v1.0.0-rc1`），jar 内部版本取各模块 `pom.xml` 中的 `<version>`。打 tag 前请将根 `pom.xml`、各子模块 `pom.xml` 及 BOM 引用中的版本改为与 tag 去掉 `v` 前缀后一致的版本号（当前为 `1.0.0-rc1`），并跑通 `verify`。发布工作流会校验 tag 与 pom 版本一致且不是 SNAPSHOT。
 
 2. **GitHub 网页手动触发（补发已有 tag）**：在 Actions -> `release` -> **Run workflow** 中填入一个**远端已存在**的 tag 名称（`workflow_dispatch` 输入项 `tag`）。工作流会检出该 tag 对应的代码来构建与发布；`--verify-tag` 会校验 tag 在远端存在。
 
@@ -379,10 +379,11 @@ flowchart TD
    - 全平台合一示例 fat jar：用 `jar uf` 往 `clean verify` 已 repackage 的示例 fat jar 中追加 `BOOT-INF/classes/native/<platformId>/...` 全 6 平台 `tela_audio`，命名为 `tela-fati-examples-<tag>-all.jar`（替代旧版只含 linux 的 `-linux-x86_64.jar` 命名；内部 sherpa native 仍默认是构建平台版本）。
    - **发布前真实隔离冒烟自检**（不只检查文件名）：在全新临时目录与干净 `java.io.tmpdir`（不依赖 `-Dtela.audio.native.path`、不在仓库工作目录内）分别对 `-all.jar` 和 `-linux-x86_64.jar` 启动独立 JVM 跑 Opus 编解码往返，验证能从 jar 内解压加载原生库；并直接 `-jar` 启动 `tela-fati-examples-<tag>-all.jar` 跑 `--tela.fati.demo.codec=true` 验证全平台 fat jar 可正常启动。
    - 最终 `release-assets/` 包含：
-     - 6 个原生库压缩包：`tela-fati-native-<tag>-<platformId>.zip`；
+     - 6 个原生库压缩包：`tela-fati-native-<tag>-<platformId>.zip`（含动态库、`README-native.txt`、`LICENSE`/`NOTICE`/`THIRD_PARTY_NOTICES.md` 及 `licenses/` 许可证目录）；
      - 7 个完整 codec jar：`tela-fati-codec-<tag>-<platformId>.jar`（6 个，与 Maven `<classifier>` 同名后缀）与 `tela-fati-codec-<tag>-all.jar`（全平台合一 uber-native jar）；
      - 1 个全平台合一示例 fat jar：`tela-fati-examples-<tag>-all.jar`；
-     - `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` 与 `SHA256SUMS.txt`（对目录内全部普通文件用 `sha256sum` 生成）。
+     - LGPL 对应源码归档：`soxr-*.tar.gz`、`lame-*.tar.gz`（版本取自 `native/cmake/deps.sha256` 对应记录，文件取自本次发布构建已校验的依赖缓存）；
+     - `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`、`licenses/` 下的第三方许可证全文（平铺放在 `release-assets/` 根目录，保证目录内只有普通文件）与 `SHA256SUMS.txt`（对目录内全部普通文件用 `sha256sum` 生成）。
    - 使用 GitHub runner 预装的官方 **`gh` CLI**（`gh release create --verify-tag --generate-notes`）创建 Release 并上传 `release-assets/` 下所有文件：
      - tag 含 `-`（如 `v1.0.0-rc.1`）时自动追加 `--prerelease` 标记为预发布版本；
      - `--generate-notes` 自动根据提交与 PR 生成 Release Notes；
@@ -409,7 +410,7 @@ flowchart TD
 | `scripts/build-native.sh` 报找不到 `cmake` | 未安装 CMake/w64devkit 且不在默认探测目录 | 安装 [w64devkit](https://github.com/skeeto/w64devkit) 到 `%USERPROFILE%\Softwares\w64devkit`，或 `export W64DEVKIT_HOME=/path/to/w64devkit`，或把 cmake/gcc 所在目录加进 `PATH` |
 | `test_ta` 编译告警失败（`-Werror`） | 自有 C 代码有未用变量、符号比较类型不一致、未使用静态函数等 | 按告警行号修正 `native/src/` 自有代码；第三方库的告警已在第三方 target 上单独配置抑制，不应改第三方源码 |
 | 运行时报 `tela_audio ABI 不匹配: native=0x..., java=0x...` | 改了 `tela_audio.h` / 递增了 `ABI_VERSION` 后，只跑了 `mvn test` 没重编 C 库，加载了旧的 `native/build` 或临时目录旧 DLL | 重跑 `bash scripts/build-native.sh` 并 `./mvnw -B clean install`（注意 `-Dtela.audio.native.path` 若指向旧副本也会触发此报错，检查 JVM 参数）；若刚编完还报错，删除 `${java.io.tmpdir}/tela-audio-native` 缓存 |
-| 运行时报 `无法加载自研音频 native 库 tela_audio` | JAR 里没打进 native 且工作目录也不在项目下 | 检查 `jar tf tela-fati-codec-1.0-SNAPSHOT.jar \| grep native`；确认先执行过 `scripts/build-native`；或用 `-Dtela.audio.native.path` 显式指定库文件 |
+| 运行时报 `无法加载自研音频 native 库 tela_audio` | JAR 里没打进 native 且工作目录也不在项目下 | 检查 `jar tf tela-fati-codec-1.0.0-rc1.jar \| grep native`；确认先执行过 `scripts/build-native`；或用 `-Dtela.audio.native.path` 显式指定库文件 |
 | IntelliJ IDEA 里点绿三角跑 Demo 找不到 `tela_audio.dll` | IDE 默认 Working directory 可能被设为 `$MODULE_WORKING_DIR$`（模块子目录虽也在 5 级内通常能找到，但若把模块目录拷出去就不行），或没先编 native | 先在 Git Bash 跑 `scripts/build-native.sh`；Run Configuration 的 Working directory 设为项目根目录 `$PROJECT_DIR$`；VM options 可加 `-Dtela.audio.native.path=C:/.../native/build` 与 `--enable-native-access=ALL-UNNAMED` |
 | `Native.register` 抛 `UnsatisfiedLinkError: Error looking up function 'ta_xxx'` | 头文件加了 `ta_xxx` 但 C 源文件没实现或忘了加 `TA_API`，或导出表未更新 | 检查 `native/src/` 是否有该函数实现（CMake 会自动把新 .c 加入则看是否 `file(GLOB ...)`——本工程显式列源文件列表时需在 `native/CMakeLists.txt` 补上源文件）；确认符号 `ta_` 前缀，重跑 `scripts/build-native.sh` 重新生成 `.def`/map |
 | 下载第三方源码或 sherpa 时 GitHub 连接 reset / 超时 | 本机 DNS 解析出的 GitHub IP 不可达 | `scripts/install-sherpa-onnx.sh` 已内置 `--resolve` 官方 IP 回退（保留 TLS 验证）；CMake 的 `ta_fetch_archive` 已内置多个官方镜像 URL（`downloads.xiph.org`、`codeload.github.com`、`downloads.sourceforge.net` 及 `netcologne.dl.sourceforge.net`）依次重试。若网络完全隔离，手动在联网机器下载后放入 `~/.cache/tela-audio-deps/`（C 依赖，文件名与清单一致）或 `~/.cache/tela-audio-deps/sherpa/`（sherpa zip/jar 且文件名匹配）再重跑脚本 |

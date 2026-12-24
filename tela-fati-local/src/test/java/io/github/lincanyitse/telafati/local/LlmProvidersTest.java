@@ -257,4 +257,55 @@ class LlmProvidersTest {
             assertTrue(ex.getCause().getMessage().contains("Overloaded"));
         }
     }
+
+    @Test
+    void anthropicNullPromptUsesExistingMessagesWithoutAppendingUserTurn() {
+        try (AnthropicLlmEngine llm =
+                new AnthropicLlmEngine(baseUrl, "sk-ant-secret", "claude-test")) {
+            Map<String, Object> opts =
+                    Map.of(
+                            "messages",
+                            List.of(
+                                    Map.of("role", "user", "content", "上一句"),
+                                    Map.of("role", "assistant", "content", "上一答")));
+            List<TelaFatiEvent> events =
+                    FlowCollectors.collectList(llm.chatStream(null, opts), Duration.ofSeconds(5));
+            assertEquals(
+                    1, events.stream().filter(LlmDoneEvent.class::isInstance).count(), "应正常完成");
+            Map<String, Object> req = Json.parseObject(capturedBody.get());
+            List<Object> messages = Json.asList(req.get("messages"));
+            assertEquals(2, messages.size(), "prompt=null 时不得再追加空 user 消息");
+            assertEquals("user", Json.str(Json.asObject(messages.get(0)).get("role"), ""));
+            assertEquals("上一句", Json.str(Json.asObject(messages.get(0)).get("content"), ""));
+            assertEquals("assistant", Json.str(Json.asObject(messages.get(1)).get("role"), ""));
+        }
+    }
+
+    @Test
+    void anthropicNullPromptWithoutMessagesFails() {
+        try (AnthropicLlmEngine llm =
+                new AnthropicLlmEngine(baseUrl, "sk-ant-secret", "claude-test")) {
+            IllegalArgumentException ex =
+                    assertThrows(
+                            IllegalArgumentException.class, () -> llm.chatStream(null, Map.of()));
+            assertTrue(ex.getMessage().contains("messages"), ex.getMessage());
+            assertFalse(ex.getMessage().contains("sk-ant-secret"));
+        }
+    }
+
+    @Test
+    void anthropicNullPromptWithOnlySystemOrBlankMessagesFails() {
+        try (AnthropicLlmEngine llm =
+                new AnthropicLlmEngine(baseUrl, "sk-ant-secret", "claude-test")) {
+            Map<String, Object> opts =
+                    Map.of(
+                            "messages",
+                            List.of(
+                                    Map.of("role", "system", "content", "系统提示"),
+                                    Map.of("role", "user", "content", "")));
+            IllegalArgumentException ex =
+                    assertThrows(IllegalArgumentException.class, () -> llm.chatStream(null, opts));
+            assertTrue(ex.getMessage().contains("messages"), ex.getMessage());
+        }
+    }
 }

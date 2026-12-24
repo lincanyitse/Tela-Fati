@@ -42,7 +42,7 @@ bash scripts/package-native-classifiers.sh <dist目录> [--install]
 
 # 6. 零模型零网络编解码演示（需 native 已构建或 codec jar 内嵌 native）
 java --enable-native-access=ALL-UNNAMED \
-  -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar \
+  -jar tela-fati-examples/target/tela-fati-examples-1.0.0-rc1.jar \
   --tela.fati.demo.codec=true
 ```
 
@@ -68,7 +68,7 @@ tela-fati-tts/                TtsEngine / StreamingTtsEngine SPI（纯接口）
 tela-fati-codec/              JNA 绑定、NativeAudio 加载器、Opus/MP3/Speex/WAV、重采样、预处理、Ogg 封装解封装
 tela-fati-local/              本地/HTTP 引擎实现：sherpa-onnx VAD/ASR/TTS/KWS、Ollama、OpenAI 兼容 LLM、Edge TTS、PcmTtsEngine
 tela-fati-spring-boot-starter/ 自动装配、ChatSession、TelaFatiPipeline、VoicePipeline、WakeWordGate、Realtime 与 Xiaozhi 协议端点
-tela-fati-examples/           7 个 CommandLineRunner 演示与 Spring Boot fat jar
+tela-fati-examples/           6 个 CommandLineRunner 演示与 Spring Boot fat jar
 ```
 
 **依赖铁律**：
@@ -102,7 +102,7 @@ tela-fati-examples/           7 个 CommandLineRunner 演示与 Spring Boot fat 
 - `NativeAudio.platformId()` 输出：`windows-x86_64`、`windows-aarch64`、`linux-x86_64`、`linux-aarch64`、`osx-x86_64`、`osx-aarch64`（**注意与 sherpa 的 `win-x64` / `osx-arm64` 命名不同**，不要混用）。
 - 动态库文件名：Windows `tela_audio.dll`、Linux `libtela_audio.so`、macOS `libtela_audio.dylib`。
 - JAR 内资源路径：`/native/<platformId>/<libFileName>`，由 `tela-fati-codec/pom.xml` 的 OS/arch profile 从 `native/build/` 复制进 JAR；把 maven-resources-plugin 的 `<failOnError>false</failOnError>` 保留（纯 Java CI/无 native 机器仍能编译测试非 native 模块）。
-- `NativeAudio` 五步查找顺序（命中即止）：`-Dtela.audio.native.path` -> `-Dtela.audio.native.dev.dir` -> 从 `user.dir` 向上找 `native/build[/Release]`（最多 5 级）-> JAR 资源解压到 `${java.io.tmpdir}/tela-audio-native/<ABI_VERSION_HEX>/<platformId>/`（原子 move + PID 临时文件防并发踩踏）-> `System.loadLibrary("tela_audio")`。新增加载逻辑保持这五步顺序与语义。
+- `NativeAudio` 五步查找顺序（命中即止）：`-Dtela.audio.native.path` -> `-Dtela.audio.native.dev.dir` -> 从 `user.dir` 向上找 `native/build[/Release]`（最多 5 级）-> JAR 资源解压到 `${java.io.tmpdir}/tela-audio-native/<ABI_VERSION_HEX>/<contentHash>/<platformId>/`（原子 move + PID 临时文件防并发踩踏）-> `System.loadLibrary("tela_audio")`。新增加载逻辑保持这五步顺序与语义。
 - JNA 需要 JVM 允许本地访问：Surefire 已配 `--enable-native-access=ALL-UNNAMED`（`.mvn/jvm.config` 也配了 Maven 自身进程）。独立运行 fat jar 时建议加 `--enable-native-access=ALL-UNNAMED`。
 - 本机用 JDK 25（JDK 23+ 通用规则）编译 `release 21` 时 javac 默认不执行 classpath 上的注解处理器：`spring-boot-configuration-processor` 已显式声明在 `tela-fati-spring-boot-starter/pom.xml` 的 `<annotationProcessorPaths>` 中（不要删，否则 `spring-configuration-metadata.json` 静默缺失，`ConfigurationMetadataTest` 会拦截）。写/改 Javadoc 后避免裸 `<`（泛型写 `{@code ...}`），可用 JDK `javadoc -private -Xdoclint:html,reference,syntax` 校验注释语法与 `{@link}` 引用。
 

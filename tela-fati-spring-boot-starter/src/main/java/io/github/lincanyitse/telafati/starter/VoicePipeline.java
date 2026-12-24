@@ -96,6 +96,7 @@ public final class VoicePipeline {
      * @param onSpeechEnd VAD 检测到语音结束时触发
      * @param onResponseStart 当前回答音频开始下发前触发（每段识别文本至多一次）
      * @param onResponseEnd 当前回答结束时触发（每条回答严格一次，被打断也会触发）
+     * @param onTurnError 当前回合 ASR/LLM/TTS 失败时触发；会话保持监听，不终止整条流
      */
     public record Callbacks(
             Consumer<String> onUserText,
@@ -103,7 +104,8 @@ public final class VoicePipeline {
             Runnable onSpeechStart,
             Runnable onSpeechEnd,
             Runnable onResponseStart,
-            Runnable onResponseEnd) {
+            Runnable onResponseEnd,
+            Consumer<Throwable> onTurnError) {
 
         /**
          * 便捷构造：只关心识别文本与打断回调，其余回调为空。
@@ -112,7 +114,34 @@ public final class VoicePipeline {
          * @param onBargeIn 打断当前回答时触发
          */
         public Callbacks(Consumer<String> onUserText, Runnable onBargeIn) {
-            this(onUserText, onBargeIn, null, null, null, null);
+            this(onUserText, onBargeIn, null, null, null, null, null);
+        }
+
+        /**
+         * 兼容旧 6 参构造：不含回合错误回调。
+         *
+         * @param onUserText 每段语音识别文本回调
+         * @param onBargeIn 打断当前回答时触发
+         * @param onSpeechStart 语音开始
+         * @param onSpeechEnd 语音结束
+         * @param onResponseStart 回答开始
+         * @param onResponseEnd 回答结束
+         */
+        public Callbacks(
+                Consumer<String> onUserText,
+                Runnable onBargeIn,
+                Runnable onSpeechStart,
+                Runnable onSpeechEnd,
+                Runnable onResponseStart,
+                Runnable onResponseEnd) {
+            this(
+                    onUserText,
+                    onBargeIn,
+                    onSpeechStart,
+                    onSpeechEnd,
+                    onResponseStart,
+                    onResponseEnd,
+                    null);
         }
     }
 
@@ -148,6 +177,17 @@ public final class VoicePipeline {
             LOG.log(
                     System.Logger.Level.WARNING,
                     "pipeline text callback hook threw: " + t.getMessage());
+        }
+    }
+
+    private void runErrorHook(Consumer<Throwable> hook, Throwable error) {
+        if (hook == null) return;
+        try {
+            hook.accept(error);
+        } catch (Throwable t) {
+            LOG.log(
+                    System.Logger.Level.WARNING,
+                    "pipeline error callback hook threw: " + t.getMessage());
         }
     }
 
@@ -285,7 +325,7 @@ public final class VoicePipeline {
                 text = raw == null ? "" : raw.strip();
             } catch (Throwable t) {
                 latch.countDown();
-                failSession(t);
+                failTurn(myGen, t);
                 return;
             }
             if (!isCurrent(myGen)) {
@@ -358,12 +398,26 @@ public final class VoicePipeline {
                         }
                     });
 
+            boolean finishedInTime = false;
             try {
-                latch.await(15, TimeUnit.MINUTES);
+                finishedInTime = latch.await(60, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+            if (!finishedInTime) {
+                Flow.Subscription hung;
+                synchronized (lock) {
+                    hung = responseSubscription;
+                }
+                if (hung != null) hung.cancel();
+                turnError.compareAndSet(null, new IllegalStateException("语音回合超时（60s）"));
+            }
 
+            Throwable failure = turnError.get();
+            if (failure != null) {
+                failTurn(myGen, failure);
+                return;
+            }
             boolean callEnd = false;
             synchronized (lock) {
                 if (myGen == generation) {
@@ -374,10 +428,30 @@ public final class VoicePipeline {
                 }
             }
             if (callEnd) runHook(callbacks.onResponseEnd());
-            if (turnError.get() != null) {
-                failSession(turnError.get());
+            maybeComplete();
+        }
+
+        private void failTurn(long myGen, Throwable t) {
+            boolean current;
+            boolean started;
+            synchronized (lock) {
+                current = !terminated && myGen == generation;
+                started = responseStarted;
+                if (current) {
+                    responding = false;
+                    responseSubscription = null;
+                    responseStarted = false;
+                }
+            }
+            if (!current) {
+                maybeComplete();
                 return;
             }
+            LOG.log(System.Logger.Level.WARNING, "voice turn failed: " + t);
+            // 先 onTurnError 再 onResponseEnd：调用方（如 Realtime）可在 onTurnError 中以 failed 认领终止事件，
+            // 随后 onResponseEnd 看到回答已结束不会重复发完成事件
+            runErrorHook(callbacks.onTurnError(), t);
+            if (started) runHook(callbacks.onResponseEnd());
             maybeComplete();
         }
 

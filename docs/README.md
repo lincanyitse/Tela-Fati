@@ -6,7 +6,7 @@
 
 | 文档 | 适合读者 | 内容概要 |
 | --- | --- | --- |
-| [architecture.md](architecture.md) | 架构设计者、贡献者、二次开发者 | 分层架构、12 个 Maven 模块职责与依赖边界、C wrapper 分层与符号隐藏、响应式数据流与打断状态机、关键设计取舍 |
+| [architecture.md](architecture.md) | 架构设计者、贡献者、二次开发者 | 分层架构、11 个 Maven 模块职责与依赖边界、C wrapper 分层与符号隐藏、响应式数据流与打断状态机、关键设计取舍 |
 | [native-codec-api.md](native-codec-api.md) | C 开发者、绑定维护者、排查 native 问题的人 | `tela_audio.h` 完整参考：31 个导出函数签名与语义、全部 `TA_PARAM_*` 参数表、错误码、句柄状态机、PCM 计数约定、ABI 版本与新增 codec 指南 |
 | [codec-and-audio.md](codec-and-audio.md) | 使用音频编解码 / 重采样 / 降噪功能的 Java 开发者 | Java `codec` 包使用指南：Opus、MP3、Speex、Ogg 封装解封装、重采样器、PCM 预处理、WAV、性能与线程安全、常见坑 |
 | [voice-pipeline-and-protocols.md](voice-pipeline-and-protocols.md) | 接入或扩展语音助手、对接实时协议的人 | SPI 契约、分句合成、`VoicePipeline` 全双工 barge-in 代际机制、`WakeWordGate`、会话并发控制、OpenAI Realtime（含手动 commit/response.create/工具事件）与 xiaozhi-esp32（v1/v2/v3）协议字段与事件映射 |

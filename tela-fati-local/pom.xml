@@ -6,7 +6,7 @@
     <parent>
         <groupId>io.github.lincanyitse</groupId>
         <artifactId>tela-fati-parent</artifactId>
-        <version>1.0-SNAPSHOT</version>
+        <version>1.0.0-rc1</version>
     </parent>
     <artifactId>tela-fati-local</artifactId>
     <name>Tela Fati Local</name>

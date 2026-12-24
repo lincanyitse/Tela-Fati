@@ -6,7 +6,7 @@
 
     <groupId>io.github.lincanyitse</groupId>
     <artifactId>tela-fati-parent</artifactId>
-    <version>1.0-SNAPSHOT</version>
+    <version>1.0.0-rc1</version>
     <packaging>pom</packaging>
     <name>Tela Fati</name>
     <description>Native-backed composable VAD / ASR / LLM / TTS toolset for Java, built with our own wheels.</description>
@@ -76,6 +76,24 @@
     </dependencyManagement>
 
     <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>${maven.multiModuleProjectDirectory}</directory>
+                <targetPath>META-INF</targetPath>
+                <includes>
+                    <include>LICENSE</include>
+                    <include>NOTICE</include>
+                    <include>THIRD_PARTY_NOTICES.md</include>
+                </includes>
+            </resource>
+            <resource>
+                <directory>${maven.multiModuleProjectDirectory}/licenses</directory>
+                <targetPath>META-INF/licenses</targetPath>
+            </resource>
+        </resources>
         <pluginManagement>
             <plugins>
                 <plugin>

@@ -27,10 +27,10 @@ jobs:
           - os: ubuntu-latest
             platform-id: linux-x86_64
             msvc-arch: ''
-          - os: macos-13
+          - os: macos-15-intel
             platform-id: osx-x86_64
             msvc-arch: ''
-          - os: macos-14
+          - os: macos-15
             platform-id: osx-aarch64
             msvc-arch: ''
           - os: ubuntu-24.04-arm
@@ -104,6 +104,8 @@ jobs:
           cp "$lib" staging/pkg/
           cp "$lib" "staging/dist/${PLATFORM_ID}/"
           cp LICENSE NOTICE THIRD_PARTY_NOTICES.md staging/pkg/
+          mkdir -p staging/pkg/licenses
+          cp licenses/* staging/pkg/licenses/
           printf '%s\n' \
             "Tela Fati native audio library (${PLATFORM_ID}, release ${RELEASE_TAG})" \
             "" \
@@ -159,9 +161,32 @@ jobs:
         shell: bash
         run: bash scripts/install-sherpa-onnx.sh auto
 
+      - name: Build native C wrapper and run native C tests
+        shell: bash
+        run: bash scripts/build-native.sh
+
       - name: Full build, unit tests and Spotless/Checkstyle gates
         shell: bash
         run: ./mvnw -B -ntp clean verify
+
+      - name: Verify tag matches Maven version
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          pom_ver="$(./mvnw -B -ntp -q -DforceStdout help:evaluate -Dexpression=project.version)"
+          tag_ver="${RELEASE_TAG#v}"
+          if [ "$pom_ver" != "$tag_ver" ]; then
+            echo "tag ${RELEASE_TAG} 与 pom 版本 ${pom_ver} 不一致" >&2
+            exit 1
+          fi
+          case "$pom_ver" in
+            *-SNAPSHOT)
+              echo "发布版本不能是 SNAPSHOT: ${pom_ver}" >&2
+              exit 1
+              ;;
+          esac
 
       - name: Download all platform native artifacts
         uses: actions/download-artifact@v4
@@ -200,7 +225,7 @@ jobs:
           done
 
           # 3) 全平台合一 examples fat jar：往已 repackage 的 fat jar 中追加 BOOT-INF/classes/native/<platformId>
-          examples_jar="tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar"
+          examples_jar="$(ls tela-fati-examples/target/tela-fati-examples-*.jar | grep -v -- '-sources\|-javadoc\|-all' | head -n 1)"
           if [ ! -f "$examples_jar" ]; then
             echo "未找到示例 fat jar: $examples_jar" >&2
             exit 1
@@ -213,7 +238,17 @@ jobs:
           cp "$examples_jar" "release-assets/tela-fati-examples-${RELEASE_TAG}-all.jar"
           jar uf "release-assets/tela-fati-examples-${RELEASE_TAG}-all.jar" -C build/fatjar-native .
 
-          cp LICENSE NOTICE THIRD_PARTY_NOTICES.md release-assets/
+          cp LICENSE NOTICE THIRD_PARTY_NOTICES.md licenses/* release-assets/
+          # LGPL 对应源码：文件名取自 deps.sha256（与 deps.env 同步的单一数据源），归档来自本次 build-native 已校验缓存
+          for name in soxr lame; do
+            src="$(grep -E "^${name}-.*\.tar\.gz=" native/cmake/deps.sha256 | head -n 1 | cut -d= -f1)"
+            cached="${HOME}/.cache/tela-audio-deps/${src}"
+            if [ -z "$src" ] || [ ! -f "$cached" ]; then
+              echo "缺少 ${name} LGPL 对应源码归档（记录=${src:-未找到}，缓存=${cached}）" >&2
+              exit 1
+            fi
+            cp "$cached" "release-assets/${src}"
+          done
 
           # 4) 隔离真实加载冒烟（清空工作目录避免命中仓库 native/build 第 3 步开发查找，验证从 jar 解压加载）
           CORE_JAR="$(ls tela-fati-core/target/tela-fati-core-*.jar | grep -v -- '-sources\|-javadoc' | head -n 1)"

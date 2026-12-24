@@ -4,10 +4,41 @@
 
 ## [Unreleased]
 
+## [1.0.0-rc1] - 2026-12-24
+
+首个预发布候选。在既有自研内核之上完成稳定化：首次使用与首次 CI 会碰到的问题、跨平台构建，以及发布产物中的许可证文本。
+
+### 修复（Fixed）
+
+- Windows PowerShell 5.1 下 `scripts/build-native.ps1` 与 `scripts/install-sherpa-onnx.ps1` 因无 BOM 的 UTF-8 中文注释无法解析。
+- 手动 `response.create` 回复超时原逻辑先走 `cancelActiveResponse` 发 `cancelled` 导致后续 `failed` 无法发送；现回 `error`（`response_timeout`）并结算唯一的 `response.done(status="failed")`；自动回合 LLM/TTS 失败同样保证发出 `failed` 而不是误报 `completed`。
+- `AnthropicLlmEngine` `prompt=null` 在 `messages` 过滤后为空（全 system 或空文本）时立即报 `IllegalArgumentException`。
+- `IdleTimeoutInputStream` 区分主动 `close()` 与空闲超时（主动关闭不误报为超时），EOF 后不再重复排超时任务。
+- OpenAI Realtime 超过 Tomcat 默认 8KB 的文本消息以 1009 断开；现支持分片累积，缓冲上限 15MB。
+- `VoicePipeline` 单回合 ASR/LLM/TTS 失败会取消 VAD 订阅，会话随后不再响应语音；现仅结束当前回合。
+- `AnthropicLlmEngine` 在 `prompt=null` 且 `messages` 非空时不再空指针。
+- Linux 编译缺少 `stddef.h`、`test_ta` 未链接 libm；macOS 构建脚本在 bash 3.2 下展开空数组失败；发布工作流改用仍可用的 macOS runner，并在汇总任务中先编译原生库。
+
+### 变更（Changed）
+
+- `SherpaVadEngine` 改为每次订阅创建独立 `Vad`，避免多会话互相占用与串音；多路并发会话的 native `Vad` 释放与音频写入/关闭按各订阅锁互斥（防止释放后仍被读写导致崩溃）。
+- LLM HTTP 流增加 60 秒空闲超时；语音回合与 Realtime 手动回复增加 60 秒总超时。
+- Realtime / xiaozhi 手动模式音频缓冲上限 60 秒；xiaozhi MQTT+UDP 语音会话空闲 5 分钟回收。
+- `NativeAudio` JAR 解压缓存目录加入原生库内容哈希。
+- MQTT 匿名监听非回环地址时打印 WARN。
+- Maven 版本改为 `1.0.0-rc1`；JAR、原生 zip 与 Release 附件附带 LICENSE、NOTICE 与第三方许可证全文，Release 另附 LGPL 对应源码归档（`1.0.0-rc1` 发布附件全为普通文件，可直接 `sha256sum` 与上传）。
+
+### 已知限制（rc1）
+
+- 云端 ASR/LLM/TTS 供应商仅经过本地 mock 测试，未对真实厂商接口做自动化验收。
+- xiaozhi：无 OTA HTTP 端点、无设备 MCP、不下发 `tts sentence_start` 字幕、无系统提示词配置项。
+- OpenAI Realtime：下行事件不是完整 GA 序列；不支持 `conversation.item.truncate` 与浏览器子协议鉴权；默认 VAD 通道与手动/工具通道的对话历史尚未合并。
+- 尚未发布到 Maven Central。
+
 ### 新增（Added）
 
 - **MQTT 持久会话与在途消息重试（`tela-fati-mqtt`）**：`MqttBrokerConfig` 新增 `maxOfflineMessages`（默认 1024）、`retryIntervalMillis`（默认 5000）、`maxRetryIntervalMillis`（默认 60000）、`maxRetryAttempts`（默认 5，0 不限）、`sessionExpiryMillis`（默认 0 永不过期）及 `withMaxOfflineMessages`/`withRetryPolicy`/`withSessionExpiryMillis`（旧 6 参构造器保持兼容）；`MqttServer` 支持 `cleanSession=false` 内存持久会话：断连保留订阅/在途 QoS 1/2/入站 QoS 2 状态与有界离线队列，重连回 `sessionPresent=true` 并按原 packetId 重发 `PUBLISH`（`DUP=1`）/`PUBREL`，连接内按指数退避周期重传并受最大次数约束，支持离线会话过期清理；`MqttClient` 新增 `sessionPresent()` 与 `withCleanSession(boolean)`，重连会话恢复时跳过重复订阅并重发在途消息、客户端入站 QoS 2 去重；同步更新 `docs/mqtt-and-xiaozhi-transports.md`（明确状态仅内存、Broker 重启即丢失）。
-- **新增第 12 个模块 `tela-fati-mqtt`（纯 JDK MQTT 3.1.1，零第三方运行时依赖）**：自研 MQTT 3.1.1（level 4）线报文编解码 `MqttPacketCodec`（严格校验 flags/QoS/UTF-8/packetId、1~4 字节 Remaining Length、流式半包粘包处理，非 level 4 回 `CONNACK` code 1）、`MqttTopics` 规范通配匹配；内嵌 Broker `MqttServer`（虚拟线程、单连接写锁、`MqttAuthenticator` 扩展、同 clientId 原子接管与身份安全清理、`SUBACK`/`UNSUBACK` 等长保序、投递 QoS 取 min 与每连接独立 packetId、QoS 0/1/2 确认状态机、KeepAlive 1.5 倍超时、遗嘱 Will、`MqttSession.publish` 直发能力）与 `MqttClient`（QoS 0/1/2、唯一 packetId 关联 ACK、心跳、可选 TLS `SSLSocketFactory` 与可选指数退避自动重连，密码脱敏）。分层思想参考作者自有项目 JavIoT Nexus（`iot-nexus`），网络与编解码为纯 JDK 重写并修正旧实现多处 MQTT 3.1.1 细节缺陷。
+- **新增模块 `tela-fati-mqtt`（纯 JDK MQTT 3.1.1，零第三方运行时依赖）**：自研 MQTT 3.1.1（level 4）线报文编解码 `MqttPacketCodec`（严格校验 flags/QoS/UTF-8/packetId、1~4 字节 Remaining Length、流式半包粘包处理，非 level 4 回 `CONNACK` code 1）、`MqttTopics` 规范通配匹配；内嵌 Broker `MqttServer`（虚拟线程、单连接写锁、`MqttAuthenticator` 扩展、同 clientId 原子接管与身份安全清理、`SUBACK`/`UNSUBACK` 等长保序、投递 QoS 取 min 与每连接独立 packetId、QoS 0/1/2 确认状态机、KeepAlive 1.5 倍超时、遗嘱 Will、`MqttSession.publish` 直发能力）与 `MqttClient`（QoS 0/1/2、唯一 packetId 关联 ACK、心跳、可选 TLS `SSLSocketFactory` 与可选指数退避自动重连，密码脱敏）。分层思想参考作者自有项目 JavIoT Nexus（`iot-nexus`），网络与编解码为纯 JDK 重写并修正旧实现多处 MQTT 3.1.1 细节缺陷。
 - **xiaozhi-esp32 多传输支持**：
   - `/xiaozhi/v1/` 支持 **v1/v2/v3** 二进制帧（新增 `XiaozhiBinaryCodec`）：按 `hello.version`（显式键）/ `Protocol-Version` 握手头协商，v2 16B 大端头与 v3 4B 头编解码，兼容前 8 字节全 0 的官方网关 v2 帧，`type=1` 二进制 JSON 帧解析，畸形帧宽容忽略不断连；支持 `goodbye` 关闭会话；语音状态机抽取为传输无关 `XiaozhiSession` 供 WS 与 MQTT 复用。
   - 新增可选 **MQTT + UDP 传输桥**（`XiaozhiMqttAutoConfiguration` / `XiaozhiMqttGateway` / `XiaozhiUdpCodec`）：`tela.fati.xiaozhi.mqtt.enabled=true`（默认 false，独立于 WS 开关）时启动内嵌 MQTT Broker 与 UDP 端口，按官方 16B 头 AES-128-CTR（每包 IV=包头）与 `ssrc` 路由收发加密 Opus 音频，MQTT 控制 JSON 直发设备 `replyTopic`；支持静态凭据常量时间校验（`tela.fati.xiaozhi.mqtt.username/password`）或自定义 `MqttAuthenticator` Bean；`goodbye` 防乒乓不回包、TCP 断开自动清理；与 WS/Realtime 共享 `EngineSessionGuard`。optional `mqtt` 缺席时 `@ConditionalOnClass(name=...)` 与 `SmartLifecycle` 返回接口保证类加载安全。

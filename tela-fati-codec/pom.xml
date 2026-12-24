@@ -6,7 +6,7 @@
     <parent>
         <groupId>io.github.lincanyitse</groupId>
         <artifactId>tela-fati-parent</artifactId>
-        <version>1.0-SNAPSHOT</version>
+        <version>1.0.0-rc1</version>
     </parent>
     <artifactId>tela-fati-codec</artifactId>
     <name>Tela Fati Codec</name>
@@ -58,6 +58,19 @@
                     <include>libtela_audio.so</include>
                     <include>libtela_audio.dylib</include>
                 </includes>
+            </resource>
+            <resource>
+                <directory>${maven.multiModuleProjectDirectory}</directory>
+                <targetPath>META-INF</targetPath>
+                <includes>
+                    <include>LICENSE</include>
+                    <include>NOTICE</include>
+                    <include>THIRD_PARTY_NOTICES.md</include>
+                </includes>
+            </resource>
+            <resource>
+                <directory>${maven.multiModuleProjectDirectory}/licenses</directory>
+                <targetPath>META-INF/licenses</targetPath>
             </resource>
         </resources>
         <plugins>

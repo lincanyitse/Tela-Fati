@@ -70,9 +70,9 @@ if [ -n "$CACHE_DIR" ]; then
 fi
 echo "[build-native] 配置 CMake (generator=${GENERATOR_ARGS[*]:-default})..."
 cmake -S "$ROOT/native" -B "$BUILD_DIR" \
-  "${GENERATOR_ARGS[@]}" \
-  "${COMPILER_ARGS[@]}" \
-  "${CACHE_ARGS[@]}" \
+  ${GENERATOR_ARGS[@]+"${GENERATOR_ARGS[@]}"} \
+  ${COMPILER_ARGS[@]+"${COMPILER_ARGS[@]}"} \
+  ${CACHE_ARGS[@]+"${CACHE_ARGS[@]}"} \
   -DCMAKE_BUILD_TYPE=Release \
   -Wno-deprecated -Wno-policy
 

@@ -99,7 +99,7 @@
    - **VAD 不阻塞**：调用方在麦克风回调/WS 收包线程往上游 submit 音频即可，ASR/LLM/TTS 在专用工作线程执行；
    - **即时 barge-in**：新 `SPEECH_START` 到来且当前正在回答时，立即递增代际、取消旧回复的 LLM/TTS 订阅并回调 `onBargeIn()`，旧回复的 `onResponseEnd()` 立即结算一次；
    - **代际隔离**：每次新回复绑定新的 `DuplexSession`（记录自己的 `generation`），异步回调先比对 `generation == 当前代际` 才允许向下游发音频或文本事件；
-   - **严格一次 `onResponseEnd`**：正常完成、异常、主动取消、被下一次回答顶掉，每条回答的 `onResponseEnd` 回调**有且仅有一次**。
+   - **回合失败不拆会话与严格一次 `onResponseEnd`**：单回合 ASR/LLM/TTS 失败（含整回合超过 **60 秒**总超时）只结束当前回合，VAD 订阅保持，后续语音仍可继续；失败时**先**回调 `onTurnError(Throwable)`，若该回合已进入回答阶段（已触发过 `onResponseStart`）**再**触发一次 `onResponseEnd()`（`onResponseEnd` 每回答严格一次；ASR 尚未开始回答即失败时不触发 `onResponseEnd`）。正常完成、已开始回答后的打断/主动取消同样保证 `onResponseEnd` 严格一次。
 
 ---
 
@@ -135,7 +135,7 @@
 
 ### 启用与连接参数
 
-- 路径：`/v1/realtime`（注意**无尾斜杠**）。
+- 路径：`/v1/realtime`（注意**无尾斜杠**）。单条文本消息上限 **15MB**（支持分片拼接，超出以 1009 `TOO_BIG_TO_PROCESS` 关闭）；缓冲上限按会话设置，不修改 Tomcat 全局 `ServerContainer` 默认配置。
 - 开启条件（缺一不可）：
   - `tela.fati.realtime.enabled=true`；
   - `--spring.main.web-application-type=servlet`（或应用中本来就有 Spring MVC Web 环境）；
@@ -152,10 +152,10 @@
 | 客户端 `type` | 解析结果 | 服务端处理与响应 |
 | --- | --- | --- |
 | `session.update` | `ClientEvent.SessionUpdate(...)`（含 `instructions`/`voice` 及 `hasTurnDetection`/`turnDetection`/`hasTools`/`tools`/`hasToolChoice`/`toolChoice`） | 读取 `session.instructions` 与声音（`session.audio.output.voice` 或 `session.voice`）。`turn_detection` 同时支持 GA 路径 `session.audio.input.turn_detection` 与 beta 路径 `session.turn_detection`（显式 `null` 切手动模式，`{type:"server_vad"}` 或 `{type:"semantic_vad"}` 切服务端 VAD；**未提供该键则保持当前模式不变**）。回 `session.updated`（含生效快照）。工具列表非空时切到支持工具的 VAD 监听管线；手动模式下 `voice` 会作为 `voice` 选项透传给支持该选项的 TTS |
-| `input_audio_buffer.append` | `ClientEvent.AudioAppend(byte[] pcm24k)` | `audio` Base64 解码（非法 Base64 返回 `Unknown`）。经重采样器从 24kHz 转到 16kHz（含奇数字节跨块对齐）：手动模式与 `commit`/`clear` 同一请求串行队列按 WS 帧到达顺序写入输入缓冲，服务端 VAD 模式喂给 VAD 管线 |
+| `input_audio_buffer.append` | `ClientEvent.AudioAppend(byte[] pcm24k)` | `audio` Base64 解码（非法 Base64 返回 `Unknown`）。经重采样器从 24kHz 转到 16kHz（含奇数字节跨块对齐）：手动模式与 `commit`/`clear` 同一请求串行队列按 WS 帧到达顺序写入输入缓冲（累计上限 60 秒 16kHz PCM16，超出回 `error`（type `invalid_request_error`、code `input_audio_buffer_overflow`）并清空当前缓冲），服务端 VAD 模式喂给 VAD 管线 |
 | `input_audio_buffer.commit` | `ClientEvent.InputAudioCommit` | 手动提交当前输入缓冲（串行在请求队列执行 ASR，保证后续 `response.create` 看到转写文本；提交后缓冲立即清空，不会重复识别）。空缓冲回 `error`（code `input_audio_buffer_empty`），不触发回复；非空回 `input_audio_buffer.committed` 与 `conversation.item.input_audio_transcription.completed` 并把文本加入会话上下文 |
 | `input_audio_buffer.clear` | `ClientEvent.InputAudioClear` | 与 append/commit/response.create 按到达顺序在同一串行请求队列执行：严格清空本次 `clear` 之前写入的缓冲（不影响排在它之后追加的音频）并回 `input_audio_buffer.cleared` |
-| `response.create` | `ClientEvent.ResponseCreate(responseOverrides)` | 主动触发一轮回复：读取已提交或经 `conversation.item.create` 加入的用户文本、已完成回答的 assistant 文本回复与工具上下文（也可取 `response.input` 文本项）。`response.instructions`/`tools`/`tool_choice` 覆盖会话级同名配置（单次生效）。上下文为空时报 `error`（code `no_input`）而不发 `response.created` |
+| `response.create` | `ClientEvent.ResponseCreate(responseOverrides)` | 主动触发一轮回复：读取已提交或经 `conversation.item.create` 加入的用户文本、已完成回答的 assistant 文本回复与工具上下文（也可取 `response.input` 文本项）。`response.instructions`/`tools`/`tool_choice` 覆盖会话级同名配置（单次生效）。上下文为空时报 `error`（code `no_input`）而不发 `response.created`。手动/工具回复总超时为 60 秒，超时回 `error`（type `pipeline_error`、code `response_timeout`）并以 `response.done(status="failed")` 结算（`response.done` 仍严格一次） |
 | `conversation.item.create` | `ClientEvent.ConversationItemCreate(item, previousItemId)` | 支持 `item.type="message"`（提取 `content` 中的 `input_text`/`text` 文本：`role="user"`/`"assistant"` 入会话上下文，`role="system"` 并入会话 system 指令）、`item.type="function_call_output"`（`call_id`+`output` 作为 `role:"tool"` 消息加入 LLM 上下文）与 `function_call`；成功依次回 `conversation.item.added` 与 `conversation.item.done` 两个事件 |
 | `response.cancel` | `ClientEvent.ResponseCancel()` | **立即在调用线程取消**当前进行中的回答（不进排队队列），级联取消 LLM 与当前 TTS 订阅，并严格只发一次 `response.done(status="cancelled")`。默认 VAD 模式下取消后重启干净的 VAD 监听流以继续后续对话 |
 | 其它任何 `type` | `ClientEvent.Unknown(type)` | 记 debug 日志并回 `error`（code `unknown_event`），不抛异常、不断开连接 |
@@ -179,8 +179,8 @@
 | `response.output_item.added` / `response.output_item.done` | `response_id`, `output_index`, `item` | 工具调用回复输出项开始与完成（`item.type="function_call"`，`item` 含 `id`、`call_id`、`name`、`arguments`、`object:"realtime.item"`、`status`） |
 | `response.function_call_arguments.delta` | `response_id`, `item_id`, `output_index`, `call_id`, `delta` | 工具参数增量事件（本实现聚合完整参数后作为一次 `delta` 发送） |
 | `response.function_call_arguments.done` | `response_id`, `item_id`, `output_index`, `call_id`, `name`, `arguments` | 单次函数调用参数完整生成事件（官方 GA 字段全齐） |
-| `response.done` | `response: {id, status, output?}`（`status` 为 `"completed"`/`"cancelled"`/`"failed"`；工具调用轮 `output` 携带 `function_call` 项列表） | 每条回复严格只发送一次 `response.done` |
-| `error` | `error: {type, code, message}`（如 `invalid_request_error` / `server_error`） | 鉴权失败、空缓冲 commit、无上下文 `response.create`、运行期错误等上报，不因此断开连接 |
+| `response.done` | `response: {id, status, output?}`（`status` 为 `"completed"`/`"cancelled"`/`"failed"`；工具调用轮 `output` 携带 `function_call` 项列表） | 每条回复严格只发送一次 `response.done`（自动回合失败发 `"failed"`） |
+| `error` | `error: {type, code, message}`（如 `invalid_request_error` / `server_error`） | 鉴权失败、空缓冲 commit、无上下文 `response.create`、`input_audio_buffer_overflow`、`response_timeout`、自动回合失败（type `pipeline_error`，随后补发对应 `response.done(status="failed")`）等上报，不因此断开连接 |
 
 ### 手动模式、多轮上下文与 function calling 说明
 
@@ -197,7 +197,7 @@
 ```bash
 ./mvnw -B -pl tela-fati-examples -am clean package
 java --enable-native-access=ALL-UNNAMED \
-  -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar \
+  -jar tela-fati-examples/target/tela-fati-examples-1.0.0-rc1.jar \
   --spring.main.web-application-type=servlet \
   --server.port=8080 \
   --tela.fati.realtime.enabled=true \
@@ -272,7 +272,7 @@ java --enable-native-access=ALL-UNNAMED \
 | `serverHello(sessionId, sampleRate, frameDurationMs)` | `{"type":"hello","session_id":"...","transport":"websocket","audio_params":{"format":"opus","sample_rate":24000,"channels":1,"frame_duration":60}}` | 握手响应 |
 | `stt(sessionId, text)` | `{"type":"stt","session_id":"...","text":"用户说的话"}` | 告知设备识别出的用户文本 |
 | `tts(sessionId, "start")` | `{"type":"tts","session_id":"...","state":"start"}` | 开始推送下行二进制 Opus 音频帧之前发送 |
-| `ttsSentenceStart(sessionId, text)` | `{"type":"tts","session_id":"...","state":"sentence_start","text":"这一句文字"}` | 每句 TTS 开始发送前下发同步字幕（设备屏幕显示） |
+| `ttsSentenceStart(sessionId, text)` | `{"type":"tts","session_id":"...","state":"sentence_start","text":"这一句文字"}` | 协议辅助方法已提供；当前会话状态机尚未在每句 TTS 开始时调用（rc1 已知限制） |
 | `tts(sessionId, "stop")` | `{"type":"tts","session_id":"...","state":"stop"}` | 当前回复音频全部发完、被 `abort` 或被打断时发送 |
 | `llm(sessionId, emotion)` | `{"type":"llm","session_id":"...","emotion":"happy","text":"😀"}` | 情绪表情消息：`beginResponse` 开始一轮新回复时按用户文本 `lastUserText` 经 `EmotionResolver`（默认关键词启发式）推断 `emotion`，`text` 字段由 `emojiOf` 映射表填充（`happy`→😀、`sad`→😢、`angry`→😠、`scared`→😨、`surprised`→😮、`sleepy`→😪、`loving`→😘、其它默认🙂） |
 

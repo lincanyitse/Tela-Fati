@@ -112,7 +112,7 @@ flowchart TB
 
 更详细的分层原理、模块依赖规则与状态机图见 [docs/architecture.md](docs/architecture.md)。
 
-### 模块概览（12 个 Maven 模块）
+### 模块概览（11 个 Maven 模块）
 
 | 模块 | 职责一句话 | 第三方运行时依赖 |
 | --- | --- | --- |
@@ -126,7 +126,7 @@ flowchart TB
 | `tela-fati-codec` | 自研 `tela_audio` JNA 绑定与加载、Opus/MP3/Speex/Ogg/重采样/预处理 Java API | `core` + `jna` |
 | `tela-fati-local` | sherpa-onnx 本地 VAD/ASR/TTS/KWS、多厂商云端与 WebSocket ASR/LLM/TTS、标点恢复、`PcmTtsEngine` | `codec` + `sherpa-onnx-jvm`（HTTP/WebSocket 用 JDK 内置 `HttpClient`/`WebSocket`，JSON 用自研 `Json`，**零厂商 SDK**） |
 | `tela-fati-spring-boot-starter` | 自动装配、`VoicePipeline` / `TelaFatiPipeline`、Realtime 与 Xiaozhi（WebSocket 及可选 MQTT+UDP）端点 | Spring Boot、上述模块（`local`、`mqtt` 与 `websocket` 为 optional） |
-| `tela-fati-examples` | 7 个演示 Runner 与可执行 fat jar | Spring Boot WebSocket |
+| `tela-fati-examples` | 6 个演示 Runner 与可执行 fat jar | Spring Boot WebSocket |
 
 ---
 
@@ -258,7 +258,7 @@ bash scripts/install-sherpa-onnx.sh auto
 
 # 4. 运行零模型零网络的编解码全链路演示（把 fat jar 拷到任意目录运行都可以）
 java --enable-native-access=ALL-UNNAMED \
-  -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar \
+  -jar tela-fati-examples/target/tela-fati-examples-1.0.0-rc1.jar \
   --tela.fati.demo.codec=true \
   --tela.fati.demo.codec.output-dir=./codec-demo-output
 ```
@@ -278,7 +278,7 @@ $env:JAVA_HOME = "C:\Program Files\Java\jdk-21"   # 按你的实际 JDK 路径�
 
 # 4. 运行编解码演示
 java --enable-native-access=ALL-UNNAMED `
-  -jar tela-fati-examples\target\tela-fati-examples-1.0-SNAPSHOT.jar `
+  -jar tela-fati-examples\target\tela-fati-examples-1.0.0-rc1.jar `
   --tela.fati.demo.codec=true `
   --tela.fati.demo.codec.output-dir=.\codec-demo-output
 ```
@@ -318,7 +318,7 @@ tela_audio native 已加载: version=1.0.0 path=<你的 native 目录或临时�
 
 本仓库尚未发布到 Maven Central。你可以从 GitHub Releases 获取预编译产物，或拉取源码执行 `./mvnw install` 安装到本地仓库（坐标 `io.github.lincanyitse`，版本见根 `pom.xml`）：
 
-- **GitHub Releases 预编译产物**：推送 `v*` 格式的 tag（如 `v1.0.0`）会自动触发 `release.yml`，在 **6 个原生架构 runner**（`windows-x86_64`、`windows-aarch64`、`linux-x86_64`、`linux-aarch64`、`osx-x86_64`、`osx-aarch64`）分别编译并实跑 `test_ta`，产出 6 个原生库 zip、6 个单平台完整 codec jar `tela-fati-codec-<tag>-<platformId>.jar`、1 个**全平台合一 uber-native jar** `tela-fati-codec-<tag>-all.jar`、全平台合一示例 fat jar `tela-fati-examples-<tag>-all.jar` 和 `SHA256SUMS.txt`（发布前在隔离环境实测加载通过后上传，详见[通过 Tag 自动发布 Releases](docs/build-and-packaging.md#通过-tag-自动发布-releases)）。
+- **GitHub Releases 预编译产物**：推送 `v*` 格式的 tag（如 `v1.0.0`）会自动触发 `release.yml`，在 **6 个原生架构 runner**（`windows-x86_64`、`windows-aarch64`、`linux-x86_64`、`linux-aarch64`、`osx-x86_64`、`osx-aarch64`）分别编译并实跑 `test_ta`，产出 6 个原生库 zip、6 个单平台完整 codec jar `tela-fati-codec-<tag>-<platformId>.jar`、1 个**全平台合一 uber-native jar** `tela-fati-codec-<tag>-all.jar`、全平台合一示例 fat jar `tela-fati-examples-<tag>-all.jar`、`SHA256SUMS.txt` 以及第三方许可证全文与 LGPL 组件（libsoxr/libmp3lame）对应源码归档（发布前在隔离环境实测加载通过后上传，详见[通过 Tag 自动发布 Releases](docs/build-and-packaging.md#通过-tag-自动发布-releases)）。
 - **Maven `<classifier>` 坐标引用**：每个带平台后缀或 `-all` 的 Release codec jar 都是**完整 codec jar（含 Java 类 + 对应 native）**，下载后直接放 classpath 即可；若已发布/安装到 Maven 仓库，只需声明一条 `<classifier>all</classifier>`（全平台）或 `<classifier>linux-aarch64</classifier>` 等平台名的依赖即可，无需额外声明主 jar。
 - **本地源码安装**：先执行 `scripts/build-native` 与 `scripts/install-sherpa-onnx`，再执行 `./mvnw -B clean install`（安装当前平台主 jar）。若手头已有 6 平台原生库目录 `<dist>/<platformId>/<lib>`，执行 `bash scripts/package-native-classifiers.sh <dist> --install` 即可把 6 个平台 classifier jar 与 `all` jar 一并装进本地仓库；不加 `--install` 则只在 `tela-fati-codec/target/` 下打包并做 `jar tf` 自检且不影响默认主 jar（详见[常见分发方案](docs/build-and-packaging.md#常见分发方案含-maven-classifier-与全平台-uber-jar)）。
 
@@ -330,7 +330,7 @@ tela_audio native 已加载: version=1.0.0 path=<你的 native 目录或临时�
         <dependency>
             <groupId>io.github.lincanyitse</groupId>
             <artifactId>tela-fati-bom</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>1.0.0-rc1</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -655,7 +655,7 @@ tela:
 ```bash
 # Git Bash / Linux / macOS：需要本机可访问的 ASR 模型目录与 Ollama 服务（也可自定义 ASR Bean）
 java --enable-native-access=ALL-UNNAMED \
-  -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar \
+  -jar tela-fati-examples/target/tela-fati-examples-1.0.0-rc1.jar \
   --spring.main.web-application-type=servlet \
   --tela.fati.realtime.enabled=true \
   --tela.fati.realtime.api-key=secret123 \
@@ -736,14 +736,14 @@ java --enable-native-access=ALL-UNNAMED \
 ```bash
 # 1) Edge TTS 直接产出 .opus 文件（内部自动 MP3 解码 + 重采样 + Opus 编码 + Ogg 封装）
 java --enable-native-access=ALL-UNNAMED \
-  -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar \
+  -jar tela-fati-examples/target/tela-fati-examples-1.0.0-rc1.jar \
   --tela.fati.demo.edge-tts=true \
   --tela.fati.demo.edge.output=edge-output.opus \
   --tela.fati.demo.edge.text="你好，这是完全自研编解码链路输出的 Opus 文件。"
 
 # 2) LLM + TTS 分句合成并输出 Opus（本地 Ollama，TTS 自动选择）
 java --enable-native-access=ALL-UNNAMED \
-  -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar \
+  -jar tela-fati-examples/target/tela-fati-examples-1.0.0-rc1.jar \
   --tela.fati.demo.pipeline=true \
   --tela.fati.demo.tts.provider=edge \
   --tela.fati.demo.output=pipeline-output.opus \
@@ -751,7 +751,7 @@ java --enable-native-access=ALL-UNNAMED \
 
 # 3) 离线 VAD + ASR 切句识别一个 44.1kHz 立体声录音文件
 java --enable-native-access=ALL-UNNAMED \
-  -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar \
+  -jar tela-fati-examples/target/tela-fati-examples-1.0.0-rc1.jar \
   --tela.fati.demo.vad-asr=true \
   --tela.fati.demo.wav=/path/to/test.wav \
   --tela.fati.demo.models=/path/to/models \
@@ -861,7 +861,7 @@ GitHub 打开 [`docs/`](docs/README.md) 目录会自动渲染索引页。
 1. 是否先执行过 `bash scripts/build-native.sh`（或 `.ps1`）？确认 `native/build/` 下确实存在 `tela_audio.dll`（或 `.so` / `.dylib`）。
 2. 如果是在仓库目录里开发运行，`NativeAudio` 会自动从当前工作目录向上找最多 5 层 `native/build`；如果你把 fat jar 拷到别的目录运行，确认 jar 内确实包含当前平台的 native：
    ```bash
-   jar tf tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar | grep native
+   jar tf tela-fati-examples/target/tela-fati-examples-1.0.0-rc1.jar | grep native
    ```
    若没有 `native/windows-x86_64/tela_audio.dll` 之类条目，说明打包前没编 native（资源插件配了 `failOnError=false` 不会报错），请先编 native 再 `./mvnw clean package`。
 3. 任何情况下都可以显式指定动态库文件或所在目录强制加载：

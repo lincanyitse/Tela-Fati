@@ -23,7 +23,7 @@ Windows 纯 PowerShell 用户：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-native.ps1
-# sherpa jar 需先在 Git Bash 中运行 bash scripts/install-sherpa-onnx.sh auto
+powershell -ExecutionPolicy Bypass -File scripts/install-sherpa-onnx.ps1
 .\mvnw.cmd -B clean verify
 ```
 

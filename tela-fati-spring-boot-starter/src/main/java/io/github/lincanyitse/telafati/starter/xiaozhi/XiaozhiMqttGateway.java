@@ -65,7 +65,10 @@ public final class XiaozhiMqttGateway implements SmartLifecycle, AutoCloseable {
     private volatile MqttServer mqttServer;
     private volatile DatagramSocket udpSocket;
     private volatile Thread udpThread;
+    private volatile Thread idleThread;
     private volatile boolean running;
+
+    private static final long SESSION_IDLE_MILLIS = 300_000L;
 
     public XiaozhiMqttGateway(
             StreamingVadEngine vad,
@@ -110,6 +113,9 @@ public final class XiaozhiMqttGateway implements SmartLifecycle, AutoCloseable {
             this.running = true;
             this.udpThread =
                     Thread.ofVirtual().name("tela-xiaozhi-udp-recv").start(this::udpReceiveLoop);
+            this.idleThread =
+                    Thread.ofVirtual().name("tela-xiaozhi-mqtt-idle").start(this::idleReclaimLoop);
+            warnIfAnonymousNonLoopback();
             LOGGER.info(
                     "xiaozhi MQTT+UDP 网关已启动: MQTT {}:{}, UDP {}:{}, publicHost={}",
                     mqttProps.getBindAddress(),
@@ -150,6 +156,9 @@ public final class XiaozhiMqttGateway implements SmartLifecycle, AutoCloseable {
 
             threadToInterrupt = udpThread;
             udpThread = null;
+            Thread idle = idleThread;
+            idleThread = null;
+            if (idle != null) idle.interrupt();
         }
         if (threadToInterrupt != null) threadToInterrupt.interrupt();
         LOGGER.info("xiaozhi MQTT+UDP 网关已停止");
@@ -232,8 +241,53 @@ public final class XiaozhiMqttGateway implements SmartLifecycle, AutoCloseable {
         }
         // 仅解密与投递均成功的包才推进去重水位，避免伪造/损坏包抬高水位导致后续合法包全被丢弃
         ch.lastRemoteSequence = seqUnsigned;
+        ch.lastActivityMillis = System.currentTimeMillis();
         if (from instanceof InetSocketAddress isa) {
             ch.remoteAddress = isa;
+        }
+    }
+
+    private void idleReclaimLoop() {
+        while (running) {
+            try {
+                Thread.sleep(30_000L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            long now = System.currentTimeMillis();
+            for (UdpChannel ch : List.copyOf(channelsBySsrc.values())) {
+                if (ch.active && now - ch.lastActivityMillis > SESSION_IDLE_MILLIS) {
+                    LOGGER.info("xiaozhi MQTT+UDP 会话空闲超时，释放 ssrc={}", ch.ssrc);
+                    DeviceBridge owner = null;
+                    for (DeviceBridge b : bridgesBySession.values()) {
+                        if (b.activeChannel == ch) {
+                            owner = b;
+                            break;
+                        }
+                    }
+                    if (owner != null) owner.closeActiveChannel();
+                }
+            }
+        }
+    }
+
+    private void warnIfAnonymousNonLoopback() {
+        boolean anonymous =
+                (mqttProps.getUsername() == null || mqttProps.getUsername().isEmpty())
+                        && (mqttProps.getPassword() == null || mqttProps.getPassword().isEmpty());
+        if (!anonymous) return;
+        String bind = mqttProps.getBindAddress();
+        boolean loopback =
+                bind == null
+                        || bind.isBlank()
+                        || "127.0.0.1".equals(bind)
+                        || "::1".equals(bind)
+                        || "localhost".equalsIgnoreCase(bind);
+        if (!loopback) {
+            LOGGER.warn(
+                    "xiaozhi MQTT 以匿名方式监听非回环地址 {}，仅建议本机调试；生产请配置 username/password 或自定义 MqttAuthenticator",
+                    bind);
         }
     }
 
@@ -381,6 +435,7 @@ public final class XiaozhiMqttGateway implements SmartLifecycle, AutoCloseable {
         volatile InetSocketAddress remoteAddress;
         volatile XiaozhiSession session;
         volatile boolean active = true;
+        volatile long lastActivityMillis = System.currentTimeMillis();
         final AtomicBoolean guardReleased = new AtomicBoolean(false);
 
         UdpChannel(int ssrc, byte[] key, byte[] nonce) {
@@ -406,6 +461,8 @@ public final class XiaozhiMqttGateway implements SmartLifecycle, AutoCloseable {
 
         void onMqttJson(String text) {
             if (!running || !mqttSession.isConnected()) return;
+            UdpChannel live = activeChannel;
+            if (live != null) live.lastActivityMillis = System.currentTimeMillis();
             Map<String, Object> json = Json.tryParseObject(text);
             if (json == null) return;
             String type = Json.str(json.get("type"), "");

@@ -24,6 +24,8 @@ import java.util.concurrent.atomic.AtomicReference;
 /** 云端 HTTP/SSE/WebSocket 引擎共享的协议小工具与订阅生命周期控制（包级私有，不暴露到模块外）。 */
 final class StreamingHttpSupport {
 
+    private static final Duration STREAM_IDLE_TIMEOUT = Duration.ofSeconds(60);
+
     private static final Map<Duration, HttpClient> SHARED_CLIENTS = new ConcurrentHashMap<>();
 
     private StreamingHttpSupport() {}
@@ -245,7 +247,7 @@ final class StreamingHttpSupport {
                             describeHttpError(label, response.statusCode(), err)));
             return null;
         }
-        return body;
+        return new IdleTimeoutInputStream(body, STREAM_IDLE_TIMEOUT);
     }
 
     /** 从服务端错误响应（JSON 或文本）提取可读错误摘要，不包含任何请求鉴权头信息。 */

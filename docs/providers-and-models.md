@@ -119,12 +119,13 @@ export TELA_FATI_TTS_PROVIDER=qwen_ws_tts   # 或 qwen-ws-tts：Map 键含下划
 
 ### 2. LLM 支持的参数键
 
-所有 LLM `type` 通用键：`type`（或 `preset`）、`base-url`、`api-key`、`model`、`max-tokens`（Anthropic 默认 4096；OpenAI 兼容未配置时不传由服务端决定）、`temperature`（配置后写入请求体顶层）、`timeout-seconds`（默认 600 秒）、`connect-timeout-seconds`（默认 10 秒）、`strict-keys`。
+所有 LLM `type` 通用键：`type`（或 `preset`）、`base-url`、`api-key`、`model`、`max-tokens`（Anthropic 默认 4096；OpenAI 兼容未配置时不传由服务端决定）、`temperature`（配置后写入请求体顶层）、`timeout-seconds`（默认 600 秒）、`connect-timeout-seconds`（默认 10 秒）、`strict-keys`。HTTP 响应流读取另带 **60 秒无新数据空闲超时**兜底（防止 SSE 中途静默挂死，`request.timeout` 管不到响应体阶段）。
 
 - **OpenAI 兼容专有键**：`extra-body`（Map 透传厂商私有参数）、`include-reasoning`（默认 `false`：忽略 `delta.reasoning_content` 只输出正文给 TTS；设为 `true` 会把推理增量也作为 `LlmDeltaEvent` 发出——**仅建议纯文本场景开启，语音流水线请勿开启以免把思考过程读出来**）。
 - **Anthropic 专有说明**：
   - 请求头固定带 `x-api-key: <apiKey>`、`anthropic-version: 2023-06-01`；`max_tokens` 必填（默认 4096）。
   - `system` 放在请求体**顶层**（`options.system` 与历史 `role=system` 消息合并写入），`messages` 只含 `user` / `assistant` 角色。
+  - `options` 支持 `prompt=null` 纯上下文续轮（`options.messages` 须含至少一条非空 `content` 的 `user`/`assistant` 消息；过滤后 `messages` 为空会立即抛 `IllegalArgumentException` 不发请求）。**仅支持纯文本上下文续轮**：`role:"tool"` 会被归一为 `user` 文本且不传 `tools`，不用于工具闭环。
   - 默认忽略 `thinking_delta`（语音场景只朗读正文 `text_delta`）。可通过 `extra-body` 配置官方思考/输出参数（如 `thinking` 或 `output_config`）；注意新一代模型（如 Opus 5.6 / Sonnet 5.6）强制自适应思考、不支持 `thinking: {type: "disabled"}` 和非默认 `temperature`，按需查阅 Anthropic 官方文档。
 
 #### Java `options` 工具定义与多模态透传（`OpenAiLlmEngine`）
@@ -514,7 +515,7 @@ tela:
 export DEEPSEEK_API_KEY=sk-your-deepseek-key
 export DASHSCOPE_API_KEY=sk-your-dashscope-key
 java --enable-native-access=ALL-UNNAMED \
-  -jar tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar \
+  -jar tela-fati-examples/target/tela-fati-examples-1.0.0-rc1.jar \
   --spring.config.additional-location=file:./my-cloud-application.yml \
   --spring.main.web-application-type=servlet \
   --tela.fati.realtime.enabled=true

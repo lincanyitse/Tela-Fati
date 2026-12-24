@@ -197,6 +197,8 @@ TA_API int ta_get_int(TelaHandle handle, int param_id, int* value) {
 TA_API int ta_set_data(TelaHandle handle, int param_id, const uint8_t* data, int size) {
     TaContext* ctx = ta_ctx(handle);
     if (!ctx) return TA_ERR_INVALID_HANDLE;
+    (void)data;
+    (void)size;
     return ta_fail(ctx, TA_ERR_INVALID_PARAM, "set_data not supported for param %d", param_id);
 }
 

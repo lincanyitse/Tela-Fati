@@ -11,7 +11,10 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.Locale;
 
 /**
@@ -178,11 +181,14 @@ public final class NativeAudio {
         String resource = "/native/" + platformId() + "/" + fileName;
         try (InputStream in = NativeAudio.class.getResourceAsStream(resource)) {
             if (in != null) {
+                byte[] bytes = in.readAllBytes();
+                String contentHash = sha256Hex16(bytes);
                 Path cacheDir =
                         Path.of(
                                 System.getProperty("java.io.tmpdir"),
                                 "tela-audio-native",
                                 TelaAudioLibrary.ABI_VERSION_HEX,
+                                contentHash,
                                 platformId());
                 Files.createDirectories(cacheDir);
                 Path target = cacheDir.resolve(fileName);
@@ -190,7 +196,7 @@ public final class NativeAudio {
                     Path tmp =
                             cacheDir.resolve(
                                     fileName + "." + ProcessHandle.current().pid() + ".tmp");
-                    Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);
+                    Files.write(tmp, bytes);
                     try {
                         Files.move(
                                 tmp,
@@ -227,6 +233,15 @@ public final class NativeAudio {
     private static NativeLibrary loadByPath(Path p) {
         loadedPathDescription = p.toAbsolutePath().toString();
         return NativeLibrary.getInstance(p.toAbsolutePath().toString());
+    }
+
+    private static String sha256Hex16(byte[] bytes) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
+            return HexFormat.of().formatHex(digest, 0, 8);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 不可用", e);
+        }
     }
 
     // ---------- 内部编解码器便捷检查方法 ----------

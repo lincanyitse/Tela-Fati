@@ -22,12 +22,12 @@
 2. 二进制再分发必须在随附文档和/或其他材料中复制版权声明、本条件列表与免责声明；
 3. 未经事先书面许可，不得使用贡献者姓名或机构名称推广或背书衍生产品。
 
-软件按“原样”提供，作者不承担任何明示或默示担保。完整许可证文本见对应上游源码归档中的 `COPYING` 文件。
+软件按“原样”提供，作者不承担任何明示或默示担保。完整许可证文本随源码与二进制分发，位于仓库 [`licenses/`](licenses/)（`opus-COPYING.txt`、`speex-COPYING.txt`、`speexdsp-COPYING.txt`），并打进各模块 JAR 的 `META-INF/licenses/`。
 
 ### 1.2 LGPL-2.1-or-later 边界说明（libsoxr / libmp3lame）
 
-- libsoxr 与 libmp3lame 以 **GNU Lesser General Public License v2.1 or later** 授权。其完整许可证文本可参见上游源码归档的 `COPYING` / `COPYING.LESSER` 以及 https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html 。
-- 在本项目中，它们被静态链接进**独立的原生共享库 `tela_audio`**，Java 侧通过 JNA（进程外加载边界：动态库动态加载）调用 `tela_audio` 导出的 `ta_*` 函数，Java 业务代码不直接包含 libsoxr / LAME 头文件，也不导出其符号。
+- libsoxr 与 libmp3lame 以 **GNU Lesser General Public License v2.1 or later** 授权。完整许可证文本见 [`licenses/soxr-COPYING.LGPL.txt`](licenses/soxr-COPYING.LGPL.txt) 与 [`licenses/lame-COPYING.txt`](licenses/lame-COPYING.txt)，以及 https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html 。GitHub Release 同时附带对应源码归档 `soxr-0.1.3.tar.gz` 与 `lame-3.100.tar.gz`。
+- 在本项目中，它们被静态链接进**独立的原生共享库 `tela_audio`**，Java 侧通过 JNA **在同一进程内**动态加载该共享库并调用其导出的 `ta_*` 函数，Java 业务代码不直接包含 libsoxr / LAME 头文件，也不导出其符号。
 - 为便于下游满足 LGPL 关于可修改/可替换 LGPL 组件的义务，本项目提供完整的 C wrapper 源码（`native/`）与 CMake 构建脚本；下游可替换为自行编译的 libsoxr / libmp3lame 重新生成 `tela_audio` 共享库，通过 JVM 参数 `-Dtela.audio.native.path=<路径>` 指定加载替换后的动态库而无需重新编译 Java 代码。
 - **零 LGPL 构建选项**：如对许可证有特殊合规要求，可在编译 `tela_audio` 时关闭 LGPL 组件：
   ```bash
@@ -51,7 +51,7 @@
 | sherpa-onnx (Java API 与 native jars) | `com.k2fsa.sherpa.onnx:sherpa-onnx-jvm:2.0.3`、`sherpa-onnx-native-lib-*` | Apache-2.0（其内部打包的 onnxruntime 等为 MIT / Apache-2.0 等宽松许可，随 sherpa 分发条款为准） | `tela-fati-local` 的可选本地 VAD / ASR / TTS / KWS 引擎 | https://github.com/k2-fsa/sherpa-onnx |
 | Spring Boot / Spring Framework | `org.springframework.boot:*`（版本 4.1.3） | Apache-2.0 | `tela-fati-spring-boot-starter` 的自动装配与 WebSocket 服务端（`spring-boot-starter`、optional 的 `spring-boot-starter-websocket`） | https://spring.io/projects/spring-boot |
 
-上述 sherpa-onnx jar 不在 Maven Central，通过 `scripts/install-sherpa-onnx.sh` / `.ps1` 从 k2-fsa 官方 GitHub Release 下载安装到本机 Maven 仓库，本仓库不分发其 jar 文件。
+上述 sherpa-onnx jar 不在 Maven Central，通过 `scripts/install-sherpa-onnx.sh` / `.ps1` 从 k2-fsa 官方 GitHub Release 下载安装到本机 Maven 仓库。源码仓库本身不分发这些 jar；GitHub Release 中的 `tela-fati-examples-*-all.jar` 会把构建机平台的 sherpa-onnx 与 onnxruntime 一并打进 fat jar，使用者再分发该 fat jar 时需同时遵守 sherpa-onnx / onnxruntime 的许可证。
 
 ## 3. 仅构建期使用、不分发到运行产物的工具
 

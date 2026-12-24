@@ -94,6 +94,7 @@ static int pre_read_pcm(TaContext* ctx, int16_t* out_pcm, int out_cap, int* out_
 }
 
 static int pre_set_param(TaContext* ctx, int param_id, int value) {
+    (void)value;
     PrePriv* p = (PrePriv*)ctx->private_data;
     if (p && p->st) {
         switch (param_id) {

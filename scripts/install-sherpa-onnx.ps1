@@ -1,4 +1,4 @@
-# 下载 sherpa-onnx 官方 Release Java API 与平台 native jar 到本地 Maven 仓库。
+﻿# 下载 sherpa-onnx 官方 Release Java API 与平台 native jar 到本地 Maven 仓库。
 # 若 github.com 直连超时/重置，回退使用官方 IP 通过 curl.exe --resolve 直连（保持 TLS 证书校验，不经第三方镜像）。
 param(
     [string]$Version = "2.0.3",

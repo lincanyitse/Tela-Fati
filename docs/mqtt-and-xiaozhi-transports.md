@@ -209,7 +209,9 @@ tela:
 - 同一 MQTT 连接重复发 `hello` 时，先关闭旧语音会话与旧 UDP 映射（释放旧 guard），再建立新会话，不会泄漏。
 - 设备发 `{"type":"goodbye","session_id":"..."}` 时关闭该语音会话并释放 guard，**服务端不回发 `goodbye`**（遵循官方防 ping-pong 约定）；MQTT TCP 断开时同样自动清理。
 
-语音对话核心（`XiaozhiSession`）与 `/xiaozhi/v1/` WebSocket **完全共用**：`manual` / `auto` / `realtime` 三种 `listen` 模式、唤醒词门控、`abort` 打断、Opus 解码自适应采样率、下行按 `pacing-ms` 节流的 `tts start` / `sentence_start` / `stop` 行为与 WebSocket 一致。
+语音对话核心（`XiaozhiSession`）与 `/xiaozhi/v1/` WebSocket **完全共用**：`manual` / `auto` / `realtime` 三种 `listen` 模式、唤醒词门控、`abort` 打断、Opus 解码自适应采样率、下行按 `pacing-ms` 节流的 `tts start` / `stop` 行为与 WebSocket 一致。`tts sentence_start` 字幕消息目前尚未由会话状态机下发。`manual` 模式上行音频缓冲上限为 60 秒（重采样前按会话 `uplinkRate` 计字节），超出部分丢弃后续帧并打 WARN 日志。
+
+MQTT+UDP 会话治理：语音通道超过 **5 分钟无活动**自动回收（每 30 秒扫描一次；合法 UDP 音频包解密投递成功或收到 MQTT JSON 控制消息会刷新活动时间；回收关闭该通道语音会话、关闭 socket 通道并释放共享 `EngineSessionGuard`）。若未配置 `username`/`password`（匿名访问）且 `bindAddress` 为非回环地址，网关启动时打印 WARN 提醒配置认证或自定义 `MqttAuthenticator`。
 
 ---
 

@@ -388,7 +388,7 @@ ta_resampler_destroy(rs);
 - **向后兼容变更（minor/patch 递增）**：新增导出 `ta_*` 函数、新增未占用的 `TA_PARAM_*` ID（只要老客户端不传就不改变既有行为）、修复内部 bug 且不改参数含义。`TA_ABI_VERSION` 是 32 位整数（`0xMMmmpp00` 结构按 `major<<16 | minor<<8 | patch` 编码）。
 - **不兼容变更（major 递增）**：修改已有函数参数类型/顺序/返回值语义、改变已有 `TA_PARAM_*` ID 数值或单位、改变默认句柄行为导致旧调用出错。必须同时改：
   1. `native/include/tela_audio.h` 的 `TA_ABI_VERSION`；
-  2. `TelaAudioLibrary.java` 的 `ABI_VERSION`（十六进制 int）与 `ABI_VERSION_HEX`（对应字符串，决定 JAR 解压缓存目录 `${java.io.tmpdir}/tela-audio-native/<ABI_VERSION_HEX>/...`，递增后旧 JVM 不会误用磁盘上缓存的旧 DLL！）；
+  2. `TelaAudioLibrary.java` 的 `ABI_VERSION`（十六进制 int）与 `ABI_VERSION_HEX`（对应字符串，参与 JAR 解压缓存目录 `${java.io.tmpdir}/tela-audio-native/<ABI_VERSION_HEX>/<contentHash>/...`）；
   3. 本文档与 [CHANGELOG.md](../CHANGELOG.md)。
 
 `NativeAudio.ensureLoaded()` 在 `Native.register` 之后第一件事就是比较 `ta_abi_version()` 与 `TelaAudioLibrary.ABI_VERSION`，不相等直接抛 `UnsatisfiedLinkError` 并提示重新构建 native，避免静默错位调用导致 JVM 崩溃。

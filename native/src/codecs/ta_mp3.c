@@ -10,7 +10,13 @@
 #define MINIMP3_IMPLEMENTATION
 #define MINIMP3_ONLY_MP3
 #define MINIMP3_NO_STDIO
+#ifdef _MSC_VER
+#pragma warning(push, 0)
+#endif
 #include "../../third_party/minimp3.h"
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 /* ============================ MP3 Encoder (LAME) ============================ */
 
@@ -279,7 +285,7 @@ static int mp3_dec_decode_stream(TaContext* ctx, const uint8_t* data, int size,
     int r = mp3_dec_feed(ctx, data, size);
     if (r != TA_OK) return ta_fail(ctx, r, "MP3 decode failed (out of memory)");
     if (out_pcm && out_cap > 0) {
-        *out_samples = ta_sfifo_pop(&p->pcm, out_pcm, (size_t)out_cap);
+        *out_samples = ta_sfifo_pop(&p->pcm, out_pcm, out_cap);
     }
     return TA_OK;
 }
@@ -292,7 +298,7 @@ static int mp3_dec_read_pcm(TaContext* ctx, int16_t* out_pcm, int out_cap, int* 
     }
     int r = mp3_dec_pump(p);
     if (r != TA_OK) return ta_fail(ctx, r, "MP3 decode failed (out of memory)");
-    *out_samples = ta_sfifo_pop(&p->pcm, out_pcm, (size_t)out_cap);
+    *out_samples = ta_sfifo_pop(&p->pcm, out_pcm, out_cap);
     return TA_OK;
 }
 

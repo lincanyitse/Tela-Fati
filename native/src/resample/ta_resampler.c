@@ -56,7 +56,7 @@ TA_API const char* ta_resampler_last_error(TelaHandle handle) {
 }
 
 static void rs_pop_out(TaResampler* r, int16_t* out_pcm, int out_cap, int* out_samples) {
-    *out_samples = (out_pcm && out_cap > 0) ? ta_sfifo_pop(&r->out_ready, out_pcm, (size_t)out_cap) : 0;
+    *out_samples = (out_pcm && out_cap > 0) ? ta_sfifo_pop(&r->out_ready, out_pcm, out_cap) : 0;
 }
 
 TA_API int ta_resampler_create(int in_rate, int out_rate, int channels,

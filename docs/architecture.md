@@ -30,7 +30,7 @@
 ```mermaid
 flowchart TB
     subgraph APP["应用与接入层"]
-        EX["tela-fati-examples<br/>7 个 CommandLineRunner 演示"]
+        EX["tela-fati-examples<br/>6 个 CommandLineRunner 演示"]
         WS_R["/v1/realtime<br/>OpenAI Realtime 兼容端点"]
         WS_X["/xiaozhi/v1/<br/>xiaozhi-esp32 v1 端点"]
         APP_CODE["用户自己的 Java / Spring Boot 应用"]
@@ -91,7 +91,7 @@ flowchart TB
 
 ## Maven 模块职责与依赖边界
 
-根项目 `io.github.lincanyitse:tela-fati-parent:1.0-SNAPSHOT`（`pom` 聚合），包含 **12 个模块**（1 个 BOM + 11 个 JAR 模块）：
+根项目 `io.github.lincanyitse:tela-fati-parent:1.0.0-rc1`（`pom` 聚合），包含 **11 个模块**（1 个 BOM + 10 个 JAR 模块）：
 
 | 模块 | packaging | 生产环境编译依赖（不含 JDK 与 test 作用域） | 职责说明 |
 | --- | --- | --- | --- |
@@ -214,7 +214,8 @@ native/
 | `onSpeechEnd()` | VAD 检出一段语音结束 |
 | `onUserText(String)` | 某段用户语音经 ASR 转写出非空文本 |
 | `onResponseStart()` | 开始为一条新用户回复合成输出 |
-| `onResponseEnd()` | 本条回复结束（正常完成、出错或被打断均保证**严格一次**） |
+| `onResponseEnd()` | 已开始回答的本条回复结束（正常完成、已开始回答后的出错或被打断均保证**严格一次**；失败时排在 `onTurnError` 之后调用） |
+| `onTurnError(Throwable)` | 单回合 ASR/LLM/TTS 失败（含 60 秒回合超时）时触发，会话保持监听不终止流；ASR 未开始回答即失败时只触发本回调、不触发 `onResponseEnd` |
 
 ### 代际 token（generation）打断机制
 
@@ -234,7 +235,7 @@ stateDiagram-v2
 ```
 
 - 每开始一条新回复生成递增的 `generation` 并新建会话对象；取消当前 LLM/TTS `Subscription`；旧任务即使稍后吐出 `onNext`，在入口检查所属 `generation != currentGeneration` 也会被直接丢弃，保证**过期音频绝不混进新回复**。
-- `onResponseEnd` 通过每会话 `ended` 原子/同步守卫保证只回调一次（不会既在打断路径回调一次、又在旧任务 `onComplete`/`onError` 里重复回调）。
+- `onResponseEnd` 通过会话锁内的 `responseStarted` 状态位与 `generation` 代际校验保证只回调一次（打断路径会先将 `responseStarted` 清 false 并递增 `generation`，旧任务稍后完成/出错不会重复回调）。
 - `Callbacks` 在协议 Handler 中映射为具体协议消息（Realtime 的 `response.done(status=cancelled/completed)`、xiaozhi 的 `tts start`/`tts stop`/`stt` 等），详见 [voice-pipeline-and-protocols.md](voice-pipeline-and-protocols.md)。
 
 ---

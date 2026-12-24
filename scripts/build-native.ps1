@@ -1,4 +1,4 @@
-# 在原生 PowerShell（无需 Git Bash）下构建自研 C wrapper tela_audio。
+﻿# 在原生 PowerShell（无需 Git Bash）下构建自研 C wrapper tela_audio。
 # 支持 Windows w64devkit (MinGW gcc) 或 Visual Studio MSVC。
 param(
     [string]$BuildDir = "",
