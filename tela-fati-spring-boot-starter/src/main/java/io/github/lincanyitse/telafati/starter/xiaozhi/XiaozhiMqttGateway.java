@@ -217,9 +217,13 @@ public final class XiaozhiMqttGateway implements SmartLifecycle, AutoCloseable {
                     ch.lastRemoteSequence);
             return;
         }
-        ch.lastRemoteSequence = seqUnsigned;
         if (from instanceof InetSocketAddress isa) {
-            ch.remoteAddress = isa;
+            InetSocketAddress known = ch.remoteAddress;
+            if (known != null && !known.equals(isa)) {
+                LOGGER.debug(
+                        "丢弃来源地址不一致的 UDP 音频 ssrc={} from={} expected={}", hdr.ssrc(), isa, known);
+                return;
+            }
         }
 
         final byte[] opus;
@@ -233,6 +237,12 @@ public final class XiaozhiMqttGateway implements SmartLifecycle, AutoCloseable {
             ch.session.onAudioPacket(opus);
         } catch (Throwable t) {
             LOGGER.warn("UDP 音频处理异常（会话保持存活）ssrc={}: {}", hdr.ssrc(), t.toString());
+            return;
+        }
+        // 仅解密与投递均成功的包才推进去重水位，避免伪造/损坏包抬高水位导致后续合法包全被丢弃
+        ch.lastRemoteSequence = seqUnsigned;
+        if (from instanceof InetSocketAddress isa) {
+            ch.remoteAddress = isa;
         }
     }
 

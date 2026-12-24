@@ -509,6 +509,166 @@ class RealtimeManualAndToolsIntegrationTest {
         }
     }
 
+    @Test
+    void commitConsumesManualBufferAndClearIsSerializedWithCommit() throws Exception {
+        ScriptedLlm llm = new ScriptedLlm();
+        int asrCalls = 0;
+        List<Integer> seenLengths = new CopyOnWriteArrayList<>();
+        AsrEngine asr =
+                new AsrEngine() {
+                    @Override
+                    public String transcribe(SpeechSegment segment) {
+                        seenLengths.add(segment.pcm().length);
+                        return "第一段";
+                    }
+
+                    @Override
+                    public String name() {
+                        return "len-asr";
+                    }
+
+                    @Override
+                    public boolean isRunning() {
+                        return true;
+                    }
+
+                    @Override
+                    public void close() {}
+                };
+        RealtimeWebSocketHandler handler = newHandler(llm, asr);
+        FakeWebSocketSession client = new FakeWebSocketSession();
+        handler.afterConnectionEstablished(client.session);
+        List<Map<String, Object>> all = new ArrayList<>();
+        try {
+            sendJson(
+                    handler,
+                    client,
+                    "{\"type\":\"session.update\",\"session\":{\"turn_detection\":null}}");
+            awaitUntil(client, all, list -> hasType(list, "session.updated"), 3000);
+
+            // 第一次 commit 应消费并清空缓冲：再次 commit 必须报空缓冲而不是重复识别同一段音频
+            sendPcmAppends(handler, client, sine24k(440, 0.3));
+            int markFirst = all.size();
+            sendJson(handler, client, "{\"type\":\"input_audio_buffer.commit\"}");
+            awaitUntil(
+                    client,
+                    all,
+                    l ->
+                            hasType(
+                                    slice(l, markFirst),
+                                    "conversation.item.input_audio_transcription.completed"),
+                    4000);
+            int markSecond = all.size();
+            sendJson(handler, client, "{\"type\":\"input_audio_buffer.commit\"}");
+            awaitUntil(
+                    client,
+                    all,
+                    l ->
+                            hasType(slice(l, markSecond), "error")
+                                    || hasType(
+                                            slice(l, markSecond), "input_audio_buffer.committed"),
+                    3000);
+            assertTrue(
+                    hasType(slice(all, markSecond), "error"),
+                    "首次 commit 后缓冲应已清空，再次 commit 应报空缓冲: " + slice(all, markSecond));
+            assertFalse(hasType(slice(all, markSecond), "input_audio_buffer.committed"));
+            assertEquals(1, seenLengths.size(), "不应重复识别同一段缓冲");
+
+            // clear 与紧随其后的 commit 在串行队列中按序执行：先 clear 再 commit 应报空
+            sendPcmAppends(handler, client, sine24k(440, 0.2));
+            int markClearCommit = all.size();
+            sendJson(handler, client, "{\"type\":\"input_audio_buffer.clear\"}");
+            sendJson(handler, client, "{\"type\":\"input_audio_buffer.commit\"}");
+            awaitUntil(client, all, l -> hasType(slice(l, markClearCommit), "error"), 3000);
+            List<Map<String, Object>> batch = slice(all, markClearCommit);
+            int idxCleared = indexOfType(batch, "input_audio_buffer.cleared");
+            assertTrue(idxCleared >= 0, "收到 input_audio_buffer.cleared");
+            assertTrue(hasType(batch, "error"), "clear 后紧接着的 commit 应报空缓冲");
+            assertFalse(hasType(batch, "input_audio_buffer.committed"));
+        } finally {
+            handler.afterConnectionClosed(client.session, CloseStatus.NORMAL);
+        }
+    }
+
+    @Test
+    void llmFailureDuringResponseCreateDoesNotWedgeResponseChannel() throws Exception {
+        ScriptedLlm llm = new ScriptedLlm();
+        RealtimeWebSocketHandler handler = newHandler(llm, fixedAsr(""));
+        FakeWebSocketSession client = new FakeWebSocketSession();
+        handler.afterConnectionEstablished(client.session);
+        List<Map<String, Object>> all = new ArrayList<>();
+        try {
+            sendJson(
+                    handler,
+                    client,
+                    "{\"type\":\"session.update\",\"session\":{\"turn_detection\":null}}");
+            sendJson(
+                    handler,
+                    client,
+                    "{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"你好\"}]}}");
+            awaitUntil(client, all, l -> hasType(l, "conversation.item.done"), 3000);
+
+            // 第一轮 LLM 同步抛异常（模拟不支持 prompt=null 的引擎）：不得卡死，应回 failed response.done
+            llm.scripts.add(subscriber -> {
+                throw new IllegalStateException("prompt 不能为 null");
+            });
+            int markFail = all.size();
+            sendJson(handler, client, "{\"type\":\"response.create\"}");
+            awaitUntil(client, all, l -> hasType(slice(l, markFail), "response.done"), 4000);
+            List<Map<String, Object>> failBatch = slice(all, markFail);
+            assertTrue(
+                    hasStatusResponseDone(failBatch, "failed"),
+                    "LLM 启动失败应发送 failed response.done: " + failBatch);
+
+            // 失败后通道仍可用：下一轮正常完成
+            llm.scripts.add(
+                    FlowPublishers.of(
+                            new LlmDeltaEvent("正常恢复。"), new LlmDoneEvent("正常恢复。", "stop")));
+            int markOk = all.size();
+            sendJson(handler, client, "{\"type\":\"response.create\"}");
+            awaitUntil(client, all, l -> hasType(slice(l, markOk), "response.done"), 4000);
+            assertTrue(hasStatusResponseDone(slice(all, markOk), "completed"));
+        } finally {
+            handler.afterConnectionClosed(client.session, CloseStatus.NORMAL);
+        }
+    }
+
+    @Test
+    void conversationItemCreateSystemRoleIsInjectedIntoSystemInstructions() throws Exception {
+        ScriptedLlm llm = new ScriptedLlm();
+        RealtimeWebSocketHandler handler = newHandler(llm, fixedAsr(""));
+        FakeWebSocketSession client = new FakeWebSocketSession();
+        handler.afterConnectionEstablished(client.session);
+        List<Map<String, Object>> all = new ArrayList<>();
+        try {
+            sendJson(
+                    handler,
+                    client,
+                    "{\"type\":\"session.update\",\"session\":{\"turn_detection\":null}}");
+            int mark = all.size();
+            sendJson(
+                    handler,
+                    client,
+                    "{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"message\",\"role\":\"system\",\"content\":[{\"type\":\"input_text\",\"text\":\"Always reply in French\"}]}}");
+            awaitUntil(client, all, l -> hasType(slice(l, mark), "conversation.item.done"), 3000);
+            sendJson(handler, client, "{\"type\":\"response.create\"}");
+            // 无 user 上下文但 system 消息不算 input，故 应报 no_input；再用 user 消息验证 system 已注入
+            awaitUntil(client, all, l -> hasType(slice(l, mark), "error"), 3000);
+            sendJson(
+                    handler,
+                    client,
+                    "{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}}");
+            awaitUntil(client, all, l -> hasType(slice(l, mark), "conversation.item.done"), 3000);
+            int mark2 = all.size();
+            sendJson(handler, client, "{\"type\":\"response.create\"}");
+            awaitUntil(client, all, l -> hasType(slice(l, mark2), "response.done"), 4000);
+            Map<String, Object> call = llm.callOptions.get(0);
+            assertEquals("Always reply in French", call.get("system"));
+        } finally {
+            handler.afterConnectionClosed(client.session, CloseStatus.NORMAL);
+        }
+    }
+
     // ---------------- 工具方法 ----------------
 
     private static AsrEngine fixedAsr(String text) {

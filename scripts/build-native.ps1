@@ -31,6 +31,9 @@ $genArgs = @()
 $archArgs = @()
 $compilerArgs = @()
 if ($Arch) {
+    if (-not $Generator -or $Generator -notlike "Visual Studio*") {
+        throw "-Arch 仅支持 Visual Studio 系列生成器（-A 参数为 VS 专属），请同时传 -Generator ""Visual Studio 17 2022"""
+    }
     $archArgs = @("-A", $Arch)
 }
 if ($Generator) {

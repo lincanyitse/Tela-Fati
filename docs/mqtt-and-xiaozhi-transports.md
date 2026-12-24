@@ -198,8 +198,8 @@ tela:
 细节约定：
 - 服务端下发 `hello` 里的 `nonce` 为 16 字节 hex（32 字符）：首字节固定 `0x01`、bytes 2..3 为 0、bytes 4..7 为会话 `ssrc`、其余为 0。固件发送上行 UDP 包时会原样保留 nonce 的 `type` 与 `ssrc` 字段，只覆写长度、时间戳与序列号，因此服务端用 `ssrc` 即可精确定位会话与密钥。
 - 服务端不声明 `features.udp_probe: true`，因此官方固件自动进入兼容的 **legacy UDP 通道**（本模块未实现 `udp_probe` 的 HMAC PING/PONG 探活）。
-- 接收序列号去重：按无符号 32 位比较，凡 `sequence <= 已收到的最大 sequence` 的旧包/重放包直接丢弃；乱序跳号（大于最大值）正常接收。
-- 下行回程地址学习：服务端在收到某会话第一个合法 UDP 上行包后记录其源 `IP:port`（后续上行包会刷新该地址），在此之前不下发 UDP 音频（与官方网关 `if (!udp.remoteAddress) return;` 行为一致；正常语音交互设备先上行音频即会学到地址）。
+- 接收序列号去重：按无符号 32 位比较，凡 `sequence <= 已收到的最大 sequence` 的旧包/重放包直接丢弃；乱序跳号（大于最大值）正常接收。去重水位仅在**解密与会话投递均成功**后才推进，避免伪造/损坏的高序列号包抬高水位导致后续合法包全被丢弃。
+- 下行回程地址学习与来源校验：服务端在收到某会话第一个合法 UDP 上行包后记录其源 `IP:port`（后续上行包会刷新该地址），并丢弃来源地址与该会话已学习地址不一致的包；在此之前不下发 UDP 音频（与官方网关 `if (!udp.remoteAddress) return;` 行为一致；正常语音交互设备先上行音频即会学到地址）。
 
 控制信令生命周期：
 - 设备在 MQTT 上发布 `{"type":"hello","version":3,"transport":"udp",...}`（任意 topic 均可，桥按「哪个 MQTT 连接发来的」归属设备）；服务端生成随机 16 字节 `key` 与 `nonce`，经该 MQTT 连接直发一条 `qos=0` 的 PUBLISH 到 `replyTopic` 回复 `{"type":"hello","version":3,"transport":"udp","session_id":"...","udp":{"server","port","encryption":"aes-128-ctr","key","nonce"},"audio_params":{...}}`。

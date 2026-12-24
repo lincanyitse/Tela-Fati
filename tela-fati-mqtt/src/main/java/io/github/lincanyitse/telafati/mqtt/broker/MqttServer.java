@@ -18,6 +18,7 @@ import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -240,6 +241,10 @@ public final class MqttServer implements AutoCloseable {
         private final AtomicInteger packetIdSeq = new AtomicInteger(0);
         private final ConcurrentMap<Integer, ConfirmStatus> outboundInflight =
                 new ConcurrentHashMap<>();
+        private final ConcurrentMap<Integer, Long> outboundInflightSince =
+                new ConcurrentHashMap<>();
+        private final ConcurrentMap<Integer, MqttPacket.Publish> outboundInflightPackets =
+                new ConcurrentHashMap<>();
         private final ConcurrentMap<Integer, MqttPacket.Publish> inboundQos2 =
                 new ConcurrentHashMap<>();
 
@@ -445,9 +450,13 @@ public final class MqttServer implements AutoCloseable {
             switch (ack.type()) {
                 case PUBACK -> {
                     outboundInflight.remove(pid);
+                    outboundInflightSince.remove(pid);
+                    outboundInflightPackets.remove(pid);
                 }
                 case PUBREC -> {
                     if (outboundInflight.remove(pid) != null) {
+                        outboundInflightSince.remove(pid);
+                        outboundInflightPackets.remove(pid);
                         writePacket(MqttPacket.Ack.pubRel(pid));
                     }
                 }
@@ -456,7 +465,11 @@ public final class MqttServer implements AutoCloseable {
                     writePacket(MqttPacket.Ack.pubComp(pid));
                     if (stored != null) deliverInbound(stored);
                 }
-                case PUBCOMP -> outboundInflight.remove(pid);
+                case PUBCOMP -> {
+                    outboundInflight.remove(pid);
+                    outboundInflightSince.remove(pid);
+                    outboundInflightPackets.remove(pid);
+                }
                 default -> throw new MqttProtocolException("非法 ACK 类型: " + ack.type());
             }
         }
@@ -465,17 +478,54 @@ public final class MqttServer implements AutoCloseable {
             if (closed.get() || !MqttTopics.isValidPublishTopic(topic) || qos < 0 || qos > 2) {
                 return false;
             }
+            if (qos > 0) evictExpiredInflight();
             int pid = qos > 0 ? allocatePacketId() : 0;
+            if (qos > 0 && pid <= 0) {
+                LOG.log(System.Logger.Level.WARNING, "MQTT 客户端在途消息过多，关闭连接: " + clientId);
+                closeSocketOnly();
+                return false;
+            }
             MqttPacket.Publish pkt =
                     new MqttPacket.Publish(topic, payload, qos, pid, false, retain);
-            if (qos > 0) outboundInflight.put(pid, ConfirmStatus.PUBLISH);
+            if (qos > 0) {
+                outboundInflight.put(pid, ConfirmStatus.PUBLISH);
+                outboundInflightSince.put(pid, System.currentTimeMillis());
+                outboundInflightPackets.put(pid, pkt);
+            }
             try {
                 writePacket(pkt);
                 return true;
             } catch (IOException e) {
-                if (pid > 0) outboundInflight.remove(pid);
+                if (pid > 0) {
+                    outboundInflight.remove(pid);
+                    outboundInflightSince.remove(pid);
+                    outboundInflightPackets.remove(pid);
+                }
                 closeSocketOnly();
                 return false;
+            }
+        }
+
+        private void evictExpiredInflight() {
+            long now = System.currentTimeMillis();
+            for (Map.Entry<Integer, Long> e : outboundInflightSince.entrySet()) {
+                if (now - e.getValue() < 60_000L) continue;
+                MqttPacket.Publish pkt = outboundInflightPackets.remove(e.getKey());
+                outboundInflight.remove(e.getKey());
+                if (outboundInflightSince.remove(e.getKey(), e.getValue()) && pkt != null) {
+                    try {
+                        writePacket(
+                                new MqttPacket.Publish(
+                                        pkt.topic(),
+                                        pkt.payload(),
+                                        pkt.qos(),
+                                        pkt.packetId(),
+                                        true,
+                                        pkt.retain()));
+                    } catch (IOException ignored) {
+                        // 连接已关闭，下一次清理即可
+                    }
+                }
             }
         }
 
@@ -484,7 +534,7 @@ public final class MqttServer implements AutoCloseable {
                 int next = packetIdSeq.updateAndGet(v -> v >= 0xFFFF ? 1 : v + 1);
                 if (!outboundInflight.containsKey(next)) return next;
             }
-            return packetIdSeq.get() == 0 ? 1 : packetIdSeq.get();
+            return -1;
         }
 
         private void writePacket(MqttPacket packet) throws IOException {
@@ -532,6 +582,8 @@ public final class MqttServer implements AutoCloseable {
             }
             closeSocketOnly();
             outboundInflight.clear();
+            outboundInflightSince.clear();
+            outboundInflightPackets.clear();
             inboundQos2.clear();
 
             boolean fireWill =

@@ -77,7 +77,7 @@
 flowchart TB
     subgraph P["协议与接入层（starter / examples）"]
         RT["/v1/realtime<br/>OpenAI Realtime 兼容"]
-        XZ["/xiaozhi/v1/<br/>xiaozhi-esp32 v1"]
+        XZ["/xiaozhi/v1/<br/>xiaozhi-esp32 v1/v2/v3"]
         DEMO["示例 Runners"]
     end
 

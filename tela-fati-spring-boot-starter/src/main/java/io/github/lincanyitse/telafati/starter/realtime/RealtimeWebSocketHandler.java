@@ -389,6 +389,11 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
                                         String rid = null;
                                         synchronized (this) {
                                             if (closed || generation != myGen) return;
+                                            // 手动/工具计划回答占用中时不得劫持其 response id，避免其 response.done 丢失
+                                            if (currentResponseId != null
+                                                    && currentResponseIsManual) {
+                                                return;
+                                            }
                                             currentResponseId =
                                                     RealtimeServerProtocol.newId("resp");
                                             currentResponseIsManual = false;
@@ -577,6 +582,7 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
             synchronized (this) {
                 if (closed) return;
                 pcm = manualPcm16.toByteArray();
+                manualPcm16.reset();
             }
             if (pcm.length < 2) {
                 sendEvent(
@@ -623,11 +629,17 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
         }
 
         void clearAudioBuffer() {
-            synchronized (this) {
-                if (closed) return;
-                manualPcm16.reset();
+            try {
+                requestExecutor.execute(() -> {
+                    synchronized (this) {
+                        if (closed) return;
+                        manualPcm16.reset();
+                    }
+                    sendEvent(RealtimeServerProtocol.inputAudioBufferCleared());
+                });
+            } catch (RuntimeException e) {
+                if (!closed) LOGGER.debug("clear 任务提交失败（连接关闭中）: {}", e.getMessage());
             }
-            sendEvent(RealtimeServerProtocol.inputAudioBufferCleared());
         }
 
         // ---------------- conversation.item.create ----------------
@@ -680,6 +692,14 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
                             if ("user".equals(role)) appendRoleTextLocked("user", text);
                             else if ("assistant".equals(role))
                                 appendRoleTextLocked("assistant", text);
+                            else if ("system".equals(role)) {
+                                // system 消息并入会话 system 指令，保证模型上下文与回执一致
+                                sessionInstructions =
+                                        sessionInstructions == null || sessionInstructions.isEmpty()
+                                                ? text
+                                                : sessionInstructions + "\n" + text;
+                                chat.setSystemPrompt(sessionInstructions);
+                            }
                         }
                     }
                 }
@@ -875,18 +895,18 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
             }
             StringBuffer assistantText = new StringBuffer();
             List<ToolCallEvent> rawCalls = new CopyOnWriteArrayList<>();
-            Flow.Publisher<byte[]> audioStream =
-                    directPipeline.speakEvents(
-                            llm.chatStream(null, plan.llmOptions),
-                            plan.ttsOptions,
-                            ev -> {
-                                if (ev instanceof TextEvent te) assistantText.append(te.text());
-                                if (ev instanceof ToolCallEvent tc) rawCalls.add(tc);
-                            });
-
             try {
+                Flow.Publisher<byte[]> audioStream =
+                        directPipeline.speakEvents(
+                                llm.chatStream(null, plan.llmOptions),
+                                plan.ttsOptions,
+                                ev -> {
+                                    if (ev instanceof TextEvent te) assistantText.append(te.text());
+                                    if (ev instanceof ToolCallEvent tc) rawCalls.add(tc);
+                                });
                 audioStream.subscribe(plannedResponseSubscriber(plan, rawCalls, assistantText));
             } catch (Throwable t) {
+                if (!closed) LOGGER.warn("realtime 手动/工具回复启动失败: {}", t.toString());
                 finishPlannedResponse(plan, "failed", rawCalls, assistantText.toString());
             }
 

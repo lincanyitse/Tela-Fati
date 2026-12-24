@@ -88,10 +88,13 @@ final class SentenceSpeech implements Flow.Subscriber<TelaFatiEvent> {
 
     @Override
     public void onError(Throwable throwable) {
+        Flow.Subscription current;
         synchronized (lock) {
             if (cancelled) return;
             cancelled = true;
+            current = activeSub.getAndSet(null);
         }
+        if (current != null) current.cancel();
         downstream.onError(throwable);
     }
 
@@ -113,6 +116,7 @@ final class SentenceSpeech implements Flow.Subscriber<TelaFatiEvent> {
         CountDownLatch done = new CountDownLatch(1);
         AtomicReference<Throwable> error = new AtomicReference<>();
         AtomicReference<Flow.Subscription> ttsSubRef = new AtomicReference<>();
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
 
         tts.synthesizeStream(sentence, ttsOptions)
                 .subscribe(
@@ -156,6 +160,12 @@ final class SentenceSpeech implements Flow.Subscriber<TelaFatiEvent> {
                     return;
                 }
                 if (done.await(100, TimeUnit.MILLISECONDS)) break;
+                if (System.nanoTime() >= deadlineNanos) {
+                    Flow.Subscription s = ttsSubRef.get();
+                    if (s != null) s.cancel();
+                    onError(new IllegalStateException("TTS 流合成超时（30s）"));
+                    return;
+                }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

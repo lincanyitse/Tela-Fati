@@ -127,18 +127,24 @@ final class XiaozhiSession {
 
         TelaFatiProperties.WakeWord ww = properties.getWakeWord();
         if (ww.getModelDir() != null && !ww.getModelDir().isEmpty()) {
-            SherpaKeywordSpotter spotter =
-                    new SherpaKeywordSpotter(
-                            ww.getModelDir(),
-                            ww.getKeywordsFile() != null && !ww.getKeywordsFile().isEmpty()
-                                    ? ww.getKeywordsFile()
-                                    : null,
-                            uplinkRate);
-            this.wakeGate =
-                    new WakeWordGate(
-                            spotter,
-                            ww.getSessionTimeoutSeconds(),
-                            hit -> LOGGER.info("xiaozhi 服务端唤醒: {} ({})", hit, label));
+            try {
+                SherpaKeywordSpotter spotter =
+                        new SherpaKeywordSpotter(
+                                ww.getModelDir(),
+                                ww.getKeywordsFile() != null && !ww.getKeywordsFile().isEmpty()
+                                        ? ww.getKeywordsFile()
+                                        : null,
+                                uplinkRate);
+                this.wakeGate =
+                        new WakeWordGate(
+                                spotter,
+                                ww.getSessionTimeoutSeconds(),
+                                hit -> LOGGER.info("xiaozhi 服务端唤醒: {} ({})", hit, label));
+            } catch (Throwable t) {
+                decoder.close();
+                micExecutor.shutdownNow();
+                throw t;
+            }
         } else {
             this.wakeGate = WakeWordGate.disabled();
         }
@@ -231,16 +237,22 @@ final class XiaozhiSession {
                             default -> Mode.AUTO;
                         };
                 if (mode == Mode.MANUAL) {
-                    manualCollecting = true;
-                    manualBuffer = new ByteArrayOutputStream();
+                    synchronized (this) {
+                        manualCollecting = true;
+                        manualBuffer = new ByteArrayOutputStream();
+                    }
                 } else {
                     ensureVadPipeline();
                     if (mode == Mode.REALTIME) wakeGate.arm();
                 }
             }
             case "stop" -> {
-                if (manualCollecting) {
+                boolean shouldFinish;
+                synchronized (this) {
+                    shouldFinish = manualCollecting;
                     manualCollecting = false;
+                }
+                if (shouldFinish) {
                     finishManualUtterance();
                 }
             }
@@ -258,7 +270,9 @@ final class XiaozhiSession {
             return;
         }
         if (manualCollecting) {
-            manualBuffer.write(pcm, 0, pcm.length);
+            synchronized (this) {
+                if (manualCollecting) manualBuffer.write(pcm, 0, pcm.length);
+            }
         } else if (mode != Mode.MANUAL) {
             if (mode == Mode.REALTIME && !wakeGate.accept(pcm)) return;
             ensureVadPipeline();
@@ -271,13 +285,18 @@ final class XiaozhiSession {
     }
 
     private void finishManualUtterance() {
-        byte[] pcm = manualBuffer.toByteArray();
-        manualBuffer = new ByteArrayOutputStream();
-        int minBytes = uplinkRate * 2 / 10; // <100ms 忽略
+        byte[] pcm;
+        int rate;
+        synchronized (this) {
+            pcm = manualBuffer.toByteArray();
+            manualBuffer = new ByteArrayOutputStream();
+            rate = uplinkRate;
+        }
+        int minBytes = rate * 2 / 10; // <100ms 忽略
         if (pcm.length < minBytes || closed) return;
         try {
-            long durationMs = pcm.length / 2L * 1000 / uplinkRate;
-            String text = asr.transcribe(new SpeechSegment(pcm, uplinkRate, 0, durationMs)).strip();
+            long durationMs = pcm.length / 2L * 1000 / rate;
+            String text = asr.transcribe(new SpeechSegment(pcm, rate, 0, durationMs)).strip();
             if (text.isEmpty() || closed) return;
             lastUserText = text;
             sendText(XiaozhiProtocol.stt(sessionId, text));
