@@ -285,17 +285,46 @@ flowchart TD
 
 **易混淆点**：sherpa-onnx 的 Maven 坐标后缀用的是 `win-x64`、`win-arm64`、`osx-x64`、`osx-aarch64`（见 `tela-fati-bom/pom.xml`），与 TelaFati 自己的 `platformId` 是两套独立命名，不要互相替换字符串。
 
-### 三种常见分发方案
+### 常见分发方案（含 Maven classifier 与全平台 uber jar）
 
-1. **单平台自包含 fat jar（最简单，当前默认）**：
-   在目标平台上运行 `scripts/build-native.sh` 后执行 `./mvnw clean package`，`tela-fati-codec` jar 内自带 `/native/<当前平台>/...`。把 `tela-fati-examples` 打出的 fat jar 拷到同 OS/同 CPU 架构的另一台机器（无需源码、无需 cmake、无需安装任何 C 依赖），直接运行：
+默认情况下，无 `classifier` 的 `tela-fati-codec` 主 jar **保持不变**：只内嵌当前构建平台的 `/native/<当前平台>/...`。在此之上，项目内置 `-Pnative-classifiers` profile 与一键脚本 `scripts/package-native-classifiers.sh` 产出 **6 个单平台 classifier jar** 与 **1 个全平台合一 `all` uber-native jar**。
+
+1. **单平台自包含 jar / fat jar（日常开发默认）**：
+   在目标平台上运行 `scripts/build-native.sh` 后执行 `./mvnw clean package`，`tela-fati-codec` 主 jar 内自带 `/native/<当前平台>/...`。把 `tela-fati-examples` 打出的 fat jar 拷到同 OS/同 CPU 架构的另一台机器（无需源码、无需 cmake、无需安装任何 C 依赖），直接运行：
    ```bash
    java --enable-native-access=ALL-UNNAMED -jar tela-fati-examples-1.0-SNAPSHOT.jar --tela.fati.demo.codec=true
    ```
    应用会把 `tela_audio` 释放到临时目录并加载运行。
-2. **全平台合一“胖 codec jar”**：
-   在 CI 分别构建 6 个平台的 `tela_audio` 二进制，收集到一个目录按 `/native/<platformId>/<libFile>` 目录结构放置，通过 `maven-resources-plugin` 或解压重打包把 6 个平台子目录**全部塞进同一个 `tela-fati-codec` jar**。运行时 `NativeAudio` 只按当前机器的 `platformId()` 提取对应的那一份。注意体积：单个 `tela_audio` 静态内嵌全部依赖后通常约 1MB 左右，6 平台合计增量在数 MB 量级。
-   - 若同时要全平台的 **sherpa-onnx 本地模型推理**也打包进 examples fat jar，在打包时加 `-Pall-natives`（`tela-fati-examples/pom.xml` 中该 profile 会引入全部 6 个 `sherpa-onnx-native-lib-*` 依赖；前提是你先用 `bash scripts/install-sherpa-onnx.sh all` 把它们装进本地 Maven 仓库）。
+2. **Maven `classifier` 平台包与全平台合一 `all` 包（跨平台分发推荐）**：
+   - **输入目录约定**：准备一个根目录 `<dist>`，下面按 `<dist>/<platformId>/<动态库文件名>` 放好 6 个平台各自原生编译出的 `tela_audio` 动态库（6 个目录名分别为 `windows-x86_64`、`windows-aarch64`、`linux-x86_64`、`linux-aarch64`、`osx-x86_64`、`osx-aarch64`）。
+   - **一键打包（或本地 install 到 Maven 仓库）**：
+     ```bash
+     # 打包并在 target 下自检 7 个 jar（不执行 clean）
+     bash scripts/package-native-classifiers.sh <dist>
+     # 或者同时安装进本地 Maven 仓库（~/.m2），供 <classifier> 坐标直接引用
+     bash scripts/package-native-classifiers.sh <dist> --install
+     ```
+     脚本会先校验 6 个平台库文件都存在且非空，再执行 `./mvnw -pl tela-fati-codec -am package -DskipTests -Pnative-classifiers`（加 `--install` 时改为 `install`），最后用 `jar tf` 逐个断言：每个单平台 jar 含全部 Java `.class` 与目标 `native/<platformId>/` 且**不含其它平台目录**；`all` jar 含全部 Java `.class` 与全部 6 个平台库。脚本绝不往 `target/classes` 写多平台 native（使用 `target/native-classifier-staging/<key>` 隔离暂存目录再交由 `maven-jar-plugin` 的 `<classesDirectory>` 打包），所以**不会污染默认主 jar**。
+   - **消费方式（重要）**：每个 classifier jar 都是**完整的 codec jar**（包含全部 Java 类与 `META-INF`），因此只需声明**一条**带 `<classifier>` 的依赖即可编译+运行：
+     ```xml
+     <!-- 方式 A：全平台合一 uber-native jar（拷到任何支持平台都能直接跑） -->
+     <dependency>
+         <groupId>io.github.lincanyitse</groupId>
+         <artifactId>tela-fati-codec</artifactId>
+         <classifier>all</classifier>
+     </dependency>
+
+     <!-- 方式 B：仅目标平台（如 linux-aarch64）的 classifier jar，体积更小 -->
+     <!--
+     <dependency>
+         <groupId>io.github.lincanyitse</groupId>
+         <artifactId>tela-fati-codec</artifactId>
+         <classifier>linux-aarch64</classifier>
+     </dependency>
+     -->
+     ```
+     运行时 `NativeAudio` **零改动**：第 4 步从 classpath 读取 `/native/<当前平台>/<lib>` 并原子解压到 `${java.io.tmpdir}/tela-audio-native/<ABI_HEX>/<platformId>/` 加载。由于 `<classifier>` 依赖仍共用主 POM，`tela-fati-core` 与 `jna` 传递依赖照常解析。
+   - **sherpa 本地模型全平台 fat jar 说明**：`classifier=all` 解决的是自研 `tela_audio` 编解码库的全平台分发；若还要在**同一个 examples fat jar** 里运行全平台 **sherpa-onnx 本地模型推理**，仍需在打包 examples 时加 `-Pall-natives`（先执行 `bash scripts/install-sherpa-onnx.sh all`）。GitHub Releases 里的 `-all` examples fat jar 内嵌了全 6 平台 `tela_audio`（编解码演示跨平台可跑），sherpa native 仍默认带构建平台版本以控制体积。
 3. **外置 native 目录 + JVM 参数（便于热替换与多进程共享）**：
    分发一个包含 `native-bin/windows-x86_64/tela_audio.dll` 等目录的压缩包，启动脚本显式传：
    ```bash
@@ -327,25 +356,33 @@ flowchart TD
 
 工作流分为两个阶段，后一阶段依赖前一阶段全部成功：
 
-1. **原生矩阵构建 `native-packages`**（4 个 GitHub 托管 runner 并行，均配置 JDK 21）：
+1. **原生矩阵构建 `native-packages`**（6 个 GitHub 托管原生架构 runner 并行，均跑通 `test_ta`）：
 
-   | Runner 标签 | 对应 `platformId` | 原生库文件名 | 产出文件 |
+   | Runner 标签 | 对应 `platformId` | 原生库文件名 | 原生编译方式 |
    | --- | --- | --- | --- |
-   | `windows-latest` | `windows-x86_64` | `tela_audio.dll` | `tela-fati-native-<tag>-windows-x86_64.zip`、`tela-fati-codec-<tag>-windows-x86_64.jar` |
-   | `ubuntu-latest` | `linux-x86_64` | `libtela_audio.so` | `tela-fati-native-<tag>-linux-x86_64.zip`、`tela-fati-codec-<tag>-linux-x86_64.jar` |
-   | `macos-13`（Intel） | `osx-x86_64` | `libtela_audio.dylib` | `tela-fati-native-<tag>-osx-x86_64.zip`、`tela-fati-codec-<tag>-osx-x86_64.jar` |
-   | `macos-14`（Apple Silicon） | `osx-aarch64` | `libtela_audio.dylib` | `tela-fati-native-<tag>-osx-aarch64.zip`、`tela-fati-codec-<tag>-osx-aarch64.jar` |
+   | `windows-latest` | `windows-x86_64` | `tela_audio.dll` | `bash scripts/build-native.sh`（MinGW） |
+   | `ubuntu-latest` | `linux-x86_64` | `libtela_audio.so` | `bash scripts/build-native.sh` |
+   | `macos-13`（Intel） | `osx-x86_64` | `libtela_audio.dylib` | `bash scripts/build-native.sh` |
+   | `macos-14`（Apple Silicon） | `osx-aarch64` | `libtela_audio.dylib` | `bash scripts/build-native.sh` |
+   | `ubuntu-24.04-arm` | `linux-aarch64` | `libtela_audio.so` | `bash scripts/build-native.sh`（ARM64 原生 gcc） |
+   | `windows-11-arm` | `windows-aarch64` | `tela_audio.dll` | `scripts/build-native.ps1 -Generator "Visual Studio 17 2022" -Arch ARM64`（MSVC ARM64） |
 
    每个矩阵任务都会执行：
-   - `bash scripts/build-native.sh`：编译并强制运行 `test_ta` 原生测试（SHA256 校验第三方源码）。
-   - `./mvnw -B -ntp -pl tela-fati-codec -am package -DskipTests`：构建内嵌当前平台 native 的 `tela-fati-codec` jar（只依赖 `core` 与 JNA，不需要 sherpa jar）。
-   - 生成原生库 zip（含动态库、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` 和简短的 `README-native.txt` 使用说明），zip 用 JDK 自带 `jar cfM` 生成，不依赖外部压缩命令；拷贝 codec jar 并按 `<tag>-<platformId>` 重命名。
-   - **打包自检**：自动执行 `jar tf` 检查 jar 内确实包含 `native/<platformId>/` 条目，缺失则任务失败，不会发布空壳 native jar。
+   - 编译原生库并**在本机原生执行 `test_ta`**（SHA256 校验第三方源码），不伪造未实跑的交叉编译二进制。
+   - 生成原生库 zip `tela-fati-native-<tag>-<platformId>.zip`（含动态库、`LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` 和 `README-native.txt`），同时把 `<platformId>/<libFile>` 标准目录布局一起放入上传 artifact `native-<platformId>`，供汇总阶段组装多平台包。
+   - **Windows ARM64 编译注意事项**：w64devkit 的 MinGW gcc 目标三元组固定为 x86_64，只能产 x64 DLL；因此 Windows ARM64 必须使用 MSVC 生成器并传 `-Arch ARM64`（透传 CMake `-A ARM64`）。`scripts/build-native.ps1` 新增 `-Arch` 参数支持；`native/CMakeLists.txt` 中 `test_ta` 的 GNU 链接参数 `-Wl,--exclude-libs,ALL` 已限定为 `if(MINGW)`（此前无条件 `if(WIN32)` 会导致 MSVC `link.exe` 报错），不影响 ABI。
+   - 日常 `push`/`PR` 门禁 `build.yml` 仍只跑 3 平台以节省 Actions 分钟（注意：私有仓库的 ARM64 runner 消耗计费分钟，公开仓库免费）。
 
 2. **门禁与发布 `publish-release`**（`ubuntu-latest`）：
    - 依次执行 `scripts/check-docs.sh`、`scripts/install-sherpa-onnx.sh auto`、以及**全量门禁 `./mvnw -B -ntp clean verify`**（全部 Java 测试 + Spotless + Checkstyle + 示例 fat jar 打包）。任何门禁失败都不会创建 Release。
-   - 收集全部 4 个平台的 zip 和 codec jar，另加入示例 Spring Boot fat jar（含 `linux-x86_64` 的 `tela_audio`，重命名为 `tela-fati-examples-<tag>-linux-x86_64.jar`）以及 `LICENSE` / `NOTICE` / `THIRD_PARTY_NOTICES.md`。
-   - 生成全部产物的 `SHA256SUMS.txt` 校验清单（`sha256sum`）。
+   - 下载 6 个 `native-*` artifact 合并到独立目录 `build/native-artifacts/`（与发布目录 `release-assets/` 严格分离，避免平台子目录混入哈希清单），随后运行 `bash scripts/package-native-classifiers.sh build/native-artifacts`（不带 `clean`、用 reactor `-am` 从当前源码打包，避免 `.m2` 旧 jar），产出并通过 `jar tf` 自检 **6 个平台 classifier jar + 1 个 `all` jar**。
+   - 全平台合一示例 fat jar：用 `jar uf` 往 `clean verify` 已 repackage 的示例 fat jar 中追加 `BOOT-INF/classes/native/<platformId>/...` 全 6 平台 `tela_audio`，命名为 `tela-fati-examples-<tag>-all.jar`（替代旧版只含 linux 的 `-linux-x86_64.jar` 命名；内部 sherpa native 仍默认是构建平台版本）。
+   - **发布前真实隔离冒烟自检**（不只检查文件名）：在全新临时目录与干净 `java.io.tmpdir`（不依赖 `-Dtela.audio.native.path`、不在仓库工作目录内）分别对 `-all.jar` 和 `-linux-x86_64.jar` 启动独立 JVM 跑 Opus 编解码往返，验证能从 jar 内解压加载原生库；并直接 `-jar` 启动 `tela-fati-examples-<tag>-all.jar` 跑 `--tela.fati.demo.codec=true` 验证全平台 fat jar 可正常启动。
+   - 最终 `release-assets/` 包含：
+     - 6 个原生库压缩包：`tela-fati-native-<tag>-<platformId>.zip`；
+     - 7 个完整 codec jar：`tela-fati-codec-<tag>-<platformId>.jar`（6 个，与 Maven `<classifier>` 同名后缀）与 `tela-fati-codec-<tag>-all.jar`（全平台合一 uber-native jar）；
+     - 1 个全平台合一示例 fat jar：`tela-fati-examples-<tag>-all.jar`；
+     - `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md` 与 `SHA256SUMS.txt`（对目录内全部普通文件用 `sha256sum` 生成）。
    - 使用 GitHub runner 预装的官方 **`gh` CLI**（`gh release create --verify-tag --generate-notes`）创建 Release 并上传 `release-assets/` 下所有文件：
      - tag 含 `-`（如 `v1.0.0-rc.1`）时自动追加 `--prerelease` 标记为预发布版本；
      - `--generate-notes` 自动根据提交与 PR 生成 Release Notes；

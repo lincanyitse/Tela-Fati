@@ -3,6 +3,7 @@
 param(
     [string]$BuildDir = "",
     [string]$Generator = "",
+    [string]$Arch = "",
     [int]$Jobs = 8
 )
 
@@ -27,7 +28,11 @@ if (Test-Path (Join-Path $W64 "bin\gcc.exe")) {
 }
 
 $genArgs = @()
+$archArgs = @()
 $compilerArgs = @()
+if ($Arch) {
+    $archArgs = @("-A", $Arch)
+}
 if ($Generator) {
     $genArgs = @("-G", $Generator)
 } else {
@@ -46,7 +51,7 @@ if ($Generator) {
 }
 
 Write-Host "[build-native] CMake configure -> $BuildDir (gen=$($genArgs -join ' '))"
-& $cmakeCmd -S (Join-Path $Root "native") -B $BuildDir @genArgs @compilerArgs -DCMAKE_BUILD_TYPE=Release -Wno-deprecated -Wno-policy
+& $cmakeCmd -S (Join-Path $Root "native") -B $BuildDir @genArgs @archArgs @compilerArgs -DCMAKE_BUILD_TYPE=Release -Wno-deprecated -Wno-policy
 if ($LASTEXITCODE -ne 0) { throw "CMake configure 失败 (exit=$LASTEXITCODE)" }
 
 & $cmakeCmd --build $BuildDir --config Release --parallel $Jobs

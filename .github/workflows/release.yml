@@ -23,12 +23,22 @@ jobs:
         include:
           - os: windows-latest
             platform-id: windows-x86_64
+            msvc-arch: ''
           - os: ubuntu-latest
             platform-id: linux-x86_64
+            msvc-arch: ''
           - os: macos-13
             platform-id: osx-x86_64
+            msvc-arch: ''
           - os: macos-14
             platform-id: osx-aarch64
+            msvc-arch: ''
+          - os: ubuntu-24.04-arm
+            platform-id: linux-aarch64
+            msvc-arch: ''
+          - os: windows-11-arm
+            platform-id: windows-aarch64
+            msvc-arch: ARM64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -41,22 +51,43 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Ensure CMake on Windows ARM64 (MSVC)
+        if: matrix.msvc-arch != ''
+        shell: pwsh
+        run: |
+          if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+              $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+              if (-not (Test-Path $vswhere)) {
+                  $vswhere = Join-Path $env:ProgramFiles "Microsoft Visual Studio\Installer\vswhere.exe"
+              }
+              $cmakeExe = & $vswhere -latest -products * -find "Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" | Select-Object -First 1
+              if ($cmakeExe -and (Test-Path $cmakeExe)) {
+                  Add-Content -Path $env:GITHUB_PATH -Value (Split-Path $cmakeExe -Parent)
+              } else {
+                  throw "未找到 CMake（请确认 windows-11-arm 镜像已预装 CMake 或 VS CMake）"
+              }
+          }
+
+      - name: Build native library with MSVC ARM64 and run native C tests
+        if: matrix.msvc-arch != ''
+        shell: pwsh
+        run: |
+          & ./scripts/build-native.ps1 -Generator "Visual Studio 17 2022" -Arch "${{ matrix.msvc-arch }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build native library and run native C tests
+        if: matrix.msvc-arch == ''
         shell: bash
         run: bash scripts/build-native.sh
 
-      - name: Build tela-fati-codec jar (bundles current platform native)
-        shell: bash
-        run: ./mvnw -B -ntp -pl tela-fati-codec -am package -DskipTests
-
-      - name: Package native zip and platform codec jar
+      - name: Package native zip and raw native resource layout
         shell: bash
         env:
           PLATFORM_ID: ${{ matrix.platform-id }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          mkdir -p staging/pkg staging/dist
+          mkdir -p staging/pkg "staging/dist/${PLATFORM_ID}"
 
           lib=""
           for cand in native/build/tela_audio.dll native/build/libtela_audio.so native/build/libtela_audio.dylib; do
@@ -71,13 +102,16 @@ jobs:
           fi
 
           cp "$lib" staging/pkg/
+          cp "$lib" "staging/dist/${PLATFORM_ID}/"
           cp LICENSE NOTICE THIRD_PARTY_NOTICES.md staging/pkg/
           printf '%s\n' \
             "Tela Fati native audio library (${PLATFORM_ID}, release ${RELEASE_TAG})" \
             "" \
-            "1) 直接使用 Maven 模块 jar（已内嵌 native）：" \
-            "   将同版本的 tela-fati-codec-${RELEASE_TAG}-${PLATFORM_ID}.jar 放入 classpath 即可自动加载。" \
-            "2) 使用本压缩包里的独立动态库：" \
+            "1) 推荐直接使用全平台合一 jar（含全部 6 平台 native，跨平台直接运行）：" \
+            "   tela-fati-codec-${RELEASE_TAG}-all.jar（或在 Maven 中用 <classifier>all</classifier>）。" \
+            "2) 单平台完整 codec jar（含 Java 类与本平台 native）：" \
+            "   tela-fati-codec-${RELEASE_TAG}-${PLATFORM_ID}.jar（或 Maven <classifier>${PLATFORM_ID}</classifier>）。" \
+            "3) 使用本压缩包里的独立动态库：" \
             "   启动 JVM 时添加 -Dtela.audio.native.path=<本压缩包解压目录>" \
             "   并建议加上 --enable-native-access=ALL-UNNAMED。" \
             > staging/pkg/README-native.txt
@@ -85,12 +119,9 @@ jobs:
           # JDK jar 工具生成标准 ZIP（无需依赖 runner 上的 zip/7z 命令）
           jar cfM "staging/dist/tela-fati-native-${RELEASE_TAG}-${PLATFORM_ID}.zip" -C staging/pkg .
 
-          codec_jar=$(ls tela-fati-codec/target/tela-fati-codec-*.jar | grep -v -- '-sources\|-javadoc' | head -n 1)
-          cp "$codec_jar" "staging/dist/tela-fati-codec-${RELEASE_TAG}-${PLATFORM_ID}.jar"
-
-          # 打包自检：确认 codec jar 里确实包含当前平台 native 库
-          if ! jar tf "staging/dist/tela-fati-codec-${RELEASE_TAG}-${PLATFORM_ID}.jar" | grep -q "native/${PLATFORM_ID}/"; then
-            echo "打包自检失败：codec jar 内缺少 native/${PLATFORM_ID}/ 资源" >&2
+          # 自检：原生 zip 内含动态库；raw 目录布局符合 <platformId>/<lib>
+          if ! jar tf "staging/dist/tela-fati-native-${RELEASE_TAG}-${PLATFORM_ID}.zip" | grep -qE 'tela_audio\.dll|libtela_audio\.(so|dylib)'; then
+            echo "打包自检失败：原生 zip 内缺少动态库" >&2
             exit 1
           fi
 
@@ -98,7 +129,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.platform-id }}
-          path: staging/dist/*
+          path: staging/dist
           if-no-files-found: error
           retention-days: 7
 
@@ -136,22 +167,101 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           pattern: native-*
-          path: release-assets
+          path: build/native-artifacts
           merge-multiple: true
 
-      - name: Assemble release assets and SHA256SUMS
+      - name: Build classifier and uber-native codec jars (no clean)
+        shell: bash
+        run: bash scripts/package-native-classifiers.sh build/native-artifacts
+
+      - name: Assemble release assets, run isolated load smoke tests and SHA256SUMS
         shell: bash
         env:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
+          mkdir -p release-assets
+
+          # 1) 原生 zip（6 个平台）
+          for p in windows-x86_64 windows-aarch64 linux-x86_64 linux-aarch64 osx-x86_64 osx-aarch64; do
+            z="build/native-artifacts/tela-fati-native-${RELEASE_TAG}-${p}.zip"
+            if [ ! -f "$z" ]; then
+              echo "缺少平台原生 zip: $z" >&2
+              exit 1
+            fi
+            cp "$z" release-assets/
+          done
+
+          # 2) 7 个完整 codec jar（6 个单平台 classifier + 1 个 all uber-native）
+          codec_target="tela-fati-codec/target"
+          for p in windows-x86_64 windows-aarch64 linux-x86_64 linux-aarch64 osx-x86_64 osx-aarch64 all; do
+            src="$(ls "$codec_target"/tela-fati-codec-*-"${p}".jar | grep -v -- '-sources\|-javadoc' | head -n 1)"
+            cp "$src" "release-assets/tela-fati-codec-${RELEASE_TAG}-${p}.jar"
+          done
+
+          # 3) 全平台合一 examples fat jar：往已 repackage 的 fat jar 中追加 BOOT-INF/classes/native/<platformId>
           examples_jar="tela-fati-examples/target/tela-fati-examples-1.0-SNAPSHOT.jar"
           if [ ! -f "$examples_jar" ]; then
             echo "未找到示例 fat jar: $examples_jar" >&2
             exit 1
           fi
-          cp "$examples_jar" "release-assets/tela-fati-examples-${RELEASE_TAG}-linux-x86_64.jar"
+          mkdir -p build/fatjar-native/BOOT-INF/classes/native
+          for p in windows-x86_64 windows-aarch64 linux-x86_64 linux-aarch64 osx-x86_64 osx-aarch64; do
+            mkdir -p "build/fatjar-native/BOOT-INF/classes/native/${p}"
+            cp -R "build/native-artifacts/${p}/." "build/fatjar-native/BOOT-INF/classes/native/${p}/"
+          done
+          cp "$examples_jar" "release-assets/tela-fati-examples-${RELEASE_TAG}-all.jar"
+          jar uf "release-assets/tela-fati-examples-${RELEASE_TAG}-all.jar" -C build/fatjar-native .
+
           cp LICENSE NOTICE THIRD_PARTY_NOTICES.md release-assets/
+
+          # 4) 隔离真实加载冒烟（清空工作目录避免命中仓库 native/build 第 3 步开发查找，验证从 jar 解压加载）
+          CORE_JAR="$(ls tela-fati-core/target/tela-fati-core-*.jar | grep -v -- '-sources\|-javadoc' | head -n 1)"
+          CORE_ABS="$PWD/$CORE_JAR"
+          JNA_JAR="$(ls "${HOME}"/.m2/repository/net/java/dev/jna/jna/*/jna-*.jar | grep -v -- '-sources\|-javadoc' | head -n 1)"
+          SMOKE_DIR="$(mktemp -d)"
+          cat > "$SMOKE_DIR/SmokeNative.java" <<'JAVA_EOF'
+          import io.github.lincanyitse.telafati.codec.OpusDecoder;
+          import io.github.lincanyitse.telafati.codec.OpusEncoder;
+
+          public class SmokeNative {
+              public static void main(String[] args) {
+                  int rate = 24000;
+                  int samples = rate * 60 / 1000;
+                  byte[] pcm = new byte[samples * 2];
+                  try (OpusEncoder enc = new OpusEncoder(rate, 1, 64000, 60);
+                       OpusDecoder dec = new OpusDecoder(rate, 1)) {
+                      byte[] pkt = enc.encodeFrame(pcm);
+                      byte[] decoded = dec.decodePacket(pkt);
+                      if (decoded == null || decoded.length == 0) {
+                          throw new IllegalStateException("Opus decoded pcm is empty");
+                      }
+                  }
+              }
+          }
+          JAVA_EOF
+
+          for c in all linux-x86_64; do
+            CJAR="$PWD/release-assets/tela-fati-codec-${RELEASE_TAG}-${c}.jar"
+            RUN_DIR="$(mktemp -d)"
+            mkdir -p "$RUN_DIR/tmp"
+            (cd "$RUN_DIR" && java --enable-native-access=ALL-UNNAMED \
+              -Djava.io.tmpdir="$RUN_DIR/tmp" \
+              -cp "$CJAR:$CORE_ABS:$JNA_JAR" \
+              "$SMOKE_DIR/SmokeNative.java" "$c")
+            rm -rf "$RUN_DIR"
+            echo "隔离加载冒烟通过: tela-fati-codec-${RELEASE_TAG}-${c}.jar"
+          done
+
+          FAT_SMOKE="$(mktemp -d)"
+          mkdir -p "$FAT_SMOKE/tmp"
+          FAT_ABS="$PWD/release-assets/tela-fati-examples-${RELEASE_TAG}-all.jar"
+          (cd "$FAT_SMOKE" && java --enable-native-access=ALL-UNNAMED -Djava.io.tmpdir="$FAT_SMOKE/tmp" \
+            -jar "$FAT_ABS" --tela.fati.demo.codec=true)
+          rm -rf "$FAT_SMOKE"
+          echo "全平台 examples fat jar 隔离启动冒烟通过"
+
+          # 5) SHA256SUMS（release-assets 下全部为普通文件）
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
           ls -lh release-assets
 
