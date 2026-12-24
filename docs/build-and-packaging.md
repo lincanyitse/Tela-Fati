@@ -362,8 +362,8 @@ flowchart TD
    | --- | --- | --- | --- |
    | `windows-latest` | `windows-x86_64` | `tela_audio.dll` | `bash scripts/build-native.sh`（MinGW） |
    | `ubuntu-latest` | `linux-x86_64` | `libtela_audio.so` | `bash scripts/build-native.sh` |
-   | `macos-13`（Intel） | `osx-x86_64` | `libtela_audio.dylib` | `bash scripts/build-native.sh` |
-   | `macos-14`（Apple Silicon） | `osx-aarch64` | `libtela_audio.dylib` | `bash scripts/build-native.sh` |
+   | `macos-15-intel`（Intel） | `osx-x86_64` | `libtela_audio.dylib` | `bash scripts/build-native.sh` |
+   | `macos-15`（Apple Silicon） | `osx-aarch64` | `libtela_audio.dylib` | `bash scripts/build-native.sh` |
    | `ubuntu-24.04-arm` | `linux-aarch64` | `libtela_audio.so` | `bash scripts/build-native.sh`（ARM64 原生 gcc） |
    | `windows-11-arm` | `windows-aarch64` | `tela_audio.dll` | `scripts/build-native.ps1 -Generator "Visual Studio 17 2022" -Arch ARM64`（MSVC ARM64） |
 
