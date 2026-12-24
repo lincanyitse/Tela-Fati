@@ -245,8 +245,10 @@ if(TA_WITH_SPEEX)
     else()
         target_compile_definitions(ta_speex PRIVATE VAR_ARRAYS)
     endif()
+    # Linux 等非 Windows/Apple 平台的 speex_types.h 会 #include "speex_config_types.h"；
+    # 生成头在 _deps/gen/include/speex，而 libspeex 编译走源码 include/，必须把生成目录加入搜索路径。
     target_include_directories(ta_speex
-        PRIVATE "${TA_GEN_CONFIG_DIR}" "${SPEEX_LIB_DIR}" "${SPEEX_SRC_DIR}/include"
+        PRIVATE "${TA_GEN_CONFIG_DIR}" "${TA_GEN_INCLUDE_DIR}/speex" "${SPEEX_LIB_DIR}" "${SPEEX_SRC_DIR}/include"
         PUBLIC "${TA_GEN_INCLUDE_DIR}")
     if(NOT MSVC)
         target_link_libraries(ta_speex PUBLIC m)
@@ -269,7 +271,7 @@ if(TA_WITH_SPEEX)
         target_compile_definitions(ta_speexdsp PRIVATE VAR_ARRAYS)
     endif()
     target_include_directories(ta_speexdsp
-        PRIVATE "${TA_GEN_CONFIG_DIR}" "${SPEEXDSP_LIB_DIR}" "${SPEEXDSP_SRC_DIR}/include" "${SPEEX_SRC_DIR}/include"
+        PRIVATE "${TA_GEN_CONFIG_DIR}" "${TA_GEN_INCLUDE_DIR}/speex" "${SPEEXDSP_LIB_DIR}" "${SPEEXDSP_SRC_DIR}/include" "${SPEEX_SRC_DIR}/include"
         PUBLIC "${TA_GEN_INCLUDE_DIR}")
     target_link_libraries(ta_speexdsp PUBLIC ta_speex)
     if(NOT MSVC)

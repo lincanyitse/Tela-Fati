@@ -94,6 +94,7 @@ tela-fati-examples/           6 个 CommandLineRunner 演示与 Spring Boot fat 
 - **LAME 单声道编码**：单声道必须调用 `lame_encode_buffer(gfp, pcm, NULL, perChSamples, out, outCap)`，**禁止**对单声道调用 `lame_encode_buffer_interleaved`（它硬编码交错步长 2，会把单声道读成交错立体声导致音调翻倍，参考实现 `audio-codec-api` 也有此 bug）。关闭 LAME 自动 ID3/VBR tag（`write_id3tag_automatic=0`、`bWriteVbrTag=0`）。
 - **minimp3 小块喂入**：不能直接裸循环调 `mp3dec_decode_frame` 喂任意小切片（lookahead 不足时 `mp3d_find_frame` 返回消耗全部字节导致丢帧）。必须保留自研 `l3_frame_bytes()` + `mp3_dec_pump()` 的“完整帧才解码”逻辑，半帧留在 `TaByteFifo`。
 - **Speex 宏前缀**：`speex_resampler.h` 要求 `RANDOM_PREFIX=tela_sp`；SpeexDSP 用 `USE_SMALLFT`；MSVC 用 `USE_ALLOCA`，GCC 用 `VAR_ARRAYS`。`ta_util.c` TLS 用 `__thread`（MinGW 对 `static __declspec(thread)` 有告警）。
+- **Speex 生成类型头**：非 Windows/Apple 平台的 `speex_types.h` / `speexdsp_types.h` 会 `#include "speex_config_types.h"` / `"speexdsp_config_types.h"`。生成头在 `_deps/gen/include/speex`，`ta_speex` / `ta_speexdsp` 必须把该目录加入 include 路径。Windows 走 `_WIN32` 分支不包含这些头，本机编过不能代表 Linux。
 - **Windows ARM64 与 MSVC 链接**：Windows ARM64 原生库必须用 MSVC（`Visual Studio 17 2022 -A ARM64`，`build-native.ps1 -Arch ARM64`）而非 w64devkit（MinGW 三元组为 x86_64 只能产 x64 DLL）；GNU 链接参数（如 `-Wl,--exclude-libs,ALL`）在 `CMakeLists.txt` 中必须包在 `if(MINGW)` 下不能写 `if(WIN32)`。
 - **CMake 4.x 兼容**：不要删掉 `ThirdParty.cmake` 中的 `CMAKE_POLICY_VERSION_MINIMUM=3.5` 与 MinGW 编译器探测绕过参数（`scripts/build-native` 已传 `-DCMAKE_C_COMPILER_WORKS=TRUE -DCMAKE_C_COMPILER_ID=GNU`）。soxr 必须用追加（APPEND）方式把其 `cmake/Modules` 加入 `CMAKE_MODULE_PATH`，不能覆盖。
 
