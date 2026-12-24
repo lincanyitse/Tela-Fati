@@ -178,11 +178,15 @@ final class BrokerSession {
                         toSend = pkt;
                     }
                 }
-            } else if (persistent
-                    && config.maxOfflineMessages() > 0
-                    && (qos > 0 || current != null)) {
-                enqueuePending(topic, payload, qos, retain);
-                return true;
+            } else if (persistent && config.maxOfflineMessages() > 0) {
+                // 离线 QoS0 不缓存。仅「连接仍存活但尚未 ready」的接管窗口才短暂入队；
+                // 对端已关闭但 detach 尚未执行时，current 仍非 null，不能把 QoS0 误入离线队列。
+                boolean attachWindow = current != null && !current.isClosed() && !ready;
+                if (qos > 0 || attachWindow) {
+                    enqueuePending(topic, payload, qos, retain);
+                    return true;
+                }
+                return false;
             } else {
                 return false;
             }

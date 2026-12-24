@@ -19,6 +19,7 @@
 - `AnthropicLlmEngine` 在 `prompt=null` 且 `messages` 非空时不再空指针。
 - Linux 编译缺少 `stddef.h`、`test_ta` 未链接 libm；macOS 构建脚本在 bash 3.2 下展开空数组失败；发布工作流改用仍可用的 macOS runner，并在汇总任务中先编译原生库。
 - Linux 编译 Speex / SpeexDSP 时找不到 CMake 生成的 `speex_config_types.h` / `speexdsp_config_types.h`；现将 `_deps/gen/include/speex` 加入对应静态库的 include 路径。
+- MQTT 持久会话在连接已关闭但尚未 `detach` 的窗口内，不再把离线 QoS 0 消息误入离线队列，避免重连后把本应丢弃的消息排到后续投递前面。
 
 ### 变更（Changed）
 

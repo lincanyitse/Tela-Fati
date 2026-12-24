@@ -133,6 +133,31 @@ class BrokerSessionTest {
     }
 
     @Test
+    void closedConnectionDoesNotQueueOfflineQos0BeforeDetach() {
+        MqttBrokerConfig cfg = MqttBrokerConfig.defaults().withRetryPolicy(10_000, 30_000, 3);
+        BrokerSession s = new BrokerSession("close-window", true, cfg);
+        FakeConnection c1 = new FakeConnection();
+        c1.owner = s;
+        s.attach(c1);
+        assertTrue(s.writeResumeAndMarkReady(System.currentTimeMillis()));
+
+        // 对端已断开但 cleanup/detach 尚未执行：QoS0 必须丢弃，不能误入离线队列
+        c1.closed = true;
+        assertFalse(s.deliver("t", bytes("late-q0"), 0, false));
+        assertTrue(s.deliver("t", bytes("late-q1"), 1, false));
+
+        s.detach(c1);
+        FakeConnection c2 = new FakeConnection();
+        c2.owner = s;
+        s.attach(c2);
+        assertTrue(s.writeResumeAndMarkReady(System.currentTimeMillis()));
+        assertEquals(1, c2.written.size());
+        MqttPacket.Publish resumed = (MqttPacket.Publish) c2.written.get(0);
+        assertEquals("late-q1", new String(resumed.payload(), StandardCharsets.UTF_8));
+        assertEquals(1, resumed.qos());
+    }
+
+    @Test
     void supersededConnectionCannotMutateSessionState() {
         MqttBrokerConfig cfg = MqttBrokerConfig.defaults().withRetryPolicy(10_000, 30_000, 3);
         BrokerSession s = new BrokerSession("sup", true, cfg);

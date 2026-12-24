@@ -62,7 +62,7 @@
 - 首包非 `CONNECT` 立即断开；`KeepAlive > 0` 时读超时为 `1.5 * keepAlive` 秒，超时主动关闭；`PINGREQ` 立即回 `PINGRESP`。
 - 支持 QoS 0/1/2：QoS 1 回 `PUBACK`；QoS 2 收到 `PUBLISH` 存 inflight 回 `PUBREC`，在收到 `PUBREL` 时才投递一次并回 `PUBCOMP`。
 - **持久会话（`cleanSession=false`）与在途重试**：会话断连后保留订阅、在途 QoS 1/2 消息（含入站 QoS 2 待 `PUBREL` 状态）与有界离线队列（超过 `maxOfflineMessages` 丢最旧并 WARN）；重连回 `CONNACK(sessionPresent=true)` 并按原 packetId 重发 `PUBLISH`（`DUP=1`）/`PUBREL`，离线队列按原顺序以新 packetId 下发。连接内未确认消息按 `retryIntervalMillis` 起步、封顶 `maxRetryIntervalMillis` 指数退避重传，超过 `maxRetryAttempts` 丢弃该条并 WARN（不主动断开连接）；在途 id 耗尽时关闭连接。`cleanSession=true` 连接会清空旧持久会话与离线消息并回 `sessionPresent=false`；任何非恢复的新会话（`sessionPresent=false`，含顶替旧临时会话的 `cleanSession=false` 新会话）都不会继承被替换会话的订阅；持久会话在途项即使因 socket 写失败未发出也会保留到下次重连重发；`sessionExpiryMillis>0` 时后台定期清理离线超期的持久会话。所有状态仅存内存，Broker 重启即丢失。
-- 向订阅者投递 QoS = `min(publishQos, maxMatchedSubQos)`（同一客户端多个重叠 filter 命中时合并为一条投递），`packetId` 由每个目标连接独立分配；`SUBSCRIBE` / `UNSUBSCRIBE` 返回结果与请求严格等长等序。离线持久会话仍参与订阅匹配，命中的 QoS&gt;0 消息入离线队列（离线期间 QoS 0 不缓存；仅已接管连接但尚未完成恢复重发的短暂窗口内，QoS 0 也会入队并随恢复报文之后按序发出）。重连恢复期间会话保持未就绪直到全部恢复报文写出完成，保证重发与离线队列严格先于恢复窗口内新到的投递。
+- 向订阅者投递 QoS = `min(publishQos, maxMatchedSubQos)`（同一客户端多个重叠 filter 命中时合并为一条投递），`packetId` 由每个目标连接独立分配；`SUBSCRIBE` / `UNSUBSCRIBE` 返回结果与请求严格等长等序。离线持久会话仍参与订阅匹配，命中的 QoS&gt;0 消息入离线队列（离线期间以及连接已关闭但尚未 detach 的窗口内，QoS 0 不缓存；仅已接管连接但尚未完成恢复重发的短暂窗口内，QoS 0 也会入队并随恢复报文之后按序发出）。重连恢复期间会话保持未就绪直到全部恢复报文写出完成，保证重发与离线队列严格先于恢复窗口内新到的投递。
 - 同 `clientId` 重连：原子踢掉旧 socket 接管新连接；旧连接的延迟断开清理通过实例身份判断不会误删新会话或新订阅。持久会话被同 clientId 新连接接管时复用原会话状态（保留在途/离线/入站 QoS 2 与订阅）。
 
 示例（启动随机端口 Broker、配置认证与监听器）：
