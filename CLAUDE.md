@@ -141,7 +141,7 @@ tela-fati-examples/           7 个 CommandLineRunner 演示与 Spring Boot fat 
 
 - 格式化：**Spotless + google-java-format `AOSP` 风格（4 空格缩进）**，`removeUnusedImports`、import 排序、去行尾空白、文件末尾换行。禁止 `import x.*`（静态导入如 `org.junit.jupiter.api.Assertions.*` 允许），禁止 Tab 缩进 Java 文件。
 - **禁止内联全路径（FQN）类名**：代码记号区（方法体、字段声明、参数/返回类型、泛型实参）统一用 `import` 后的简单类名，不写 `java.util.Arrays.copyOf(...)`、`io.github...Xxx` 这类内联全限定类名；嵌套类型 import 顶层类后写 `外层.内部`（如 `Flow.Publisher`）。唯一例外是**同名冲突消歧**（如同文件同时引用 `audio.SpeechSegment` 与 `com.k2fsa.sherpa.onnx.SpeechSegment`）：此时只让一方用简单名、另一方保留 FQN——优先让本文件引用频次高的一方用简单名，频次相当时项目自有 SPI/类型优先。注解中的 `@ConditionalOnClass(name = "全限定类名")` 字符串是刻意不触发类加载的写法，不要改成 class 字面量，也不要把它当代码 FQN 改掉。
-  - Checkstyle 已启用 `UnnecessaryFullyQualifiedType` + `RegexpSinglelineJava`（id `noInlineFqn`，用 `[^"]*?` 排除字符串字面量、不误伤 `@ConditionalOnClass(name = ...)`）自动拦截内联 FQN，同名冲突消歧文件（`SherpaVadEngine.java`、`SherpaKeywordSpotter.java`）在 `suppressions.xml` 精确豁免。
+  - Checkstyle 已启用 `UnnecessaryFullyQualifiedType` + `RegexpSinglelineJava`（id `noInlineFqn`，用 `[^"]*?` 排除字符串字面量、不误伤 `@ConditionalOnClass(name = ...)`）自动拦截内联 FQN，同名冲突消歧文件（`SherpaVadEngine.java`、`SherpaKeywordSpotter.java`）在 `suppressions.xml` 精确豁免。已知局限：正则按行匹配且不跨字符串字面量，同一行先出现字符串字面量再写嵌套 FQN 时可能漏检，需评审兜底。
 - Checkstyle 只管语义卫生与命名（不与格式化器重叠缩进/换行规则）：禁止 `printStackTrace()`，禁止库代码 `System.out.println/print`（`LlmDemoRunner` 已在 `suppressions.xml` 精确豁免）；空块必须写注释说明为什么为空；启用 `StringLiteralEquality`（禁字符串字面量 `==`）与 `MissingOverride`（带 `{@inheritDoc}` 的覆写必须加 `@Override`，注意该规则在 Checkstyle 中仅覆盖 `@inheritDoc` 场景）。
 - 注释只写 **WHY**（非显然约束、坑、协议出处），公开 SPI 写简短 Javadoc；不要写解释 WHAT 的流水账注释或过期历史引用。
 - 提交信息：Conventional Commits + 中文描述，如 `fix(codec): 修复单声道 MP3 编码音调翻倍`（详见 `CONTRIBUTING.md`）。

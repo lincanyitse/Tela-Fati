@@ -217,15 +217,6 @@ public final class XiaozhiMqttGateway implements SmartLifecycle, AutoCloseable {
                     ch.lastRemoteSequence);
             return;
         }
-        if (from instanceof InetSocketAddress isa) {
-            InetSocketAddress known = ch.remoteAddress;
-            if (known != null && !known.equals(isa)) {
-                LOGGER.debug(
-                        "丢弃来源地址不一致的 UDP 音频 ssrc={} from={} expected={}", hdr.ssrc(), isa, known);
-                return;
-            }
-        }
-
         final byte[] opus;
         try {
             opus = XiaozhiUdpCodec.decrypt(ch.key, data, length);

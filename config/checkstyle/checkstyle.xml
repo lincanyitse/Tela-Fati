@@ -59,6 +59,7 @@
           禁止内联全限定类名（同名冲突消歧除外）：UnnecessaryFullyQualifiedType 负责 AST 语义判定（自动放行
           import 同名类型场景），RegexpSinglelineJava 兜底嵌套类型/全限定注解等 AST 规则盲点；正则用 [^"]*? 排除
           字符串字面量（避免误伤 @ConditionalOnClass(name = "全限定类名")）。同名冲突消歧文件在 suppressions.xml 精确豁免。
+          已知局限：正则按行匹配且不跨字符串字面量，同一行先出现字符串字面量再写代码 FQN 时可能漏检（UnnecessaryFullyQualifiedType 与代码评审兜底）。
         -->
         <module name="UnnecessaryFullyQualifiedType"/>
         <module name="RegexpSinglelineJava">

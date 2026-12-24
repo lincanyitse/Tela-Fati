@@ -591,6 +591,78 @@ class RealtimeManualAndToolsIntegrationTest {
     }
 
     @Test
+    void clearDoesNotWipeAudioAppendedAfterClear() throws Exception {
+        ScriptedLlm llm = new ScriptedLlm();
+        List<Integer> seenLengths = new CopyOnWriteArrayList<>();
+        AsrEngine asr =
+                new AsrEngine() {
+                    @Override
+                    public String transcribe(SpeechSegment segment) {
+                        seenLengths.add(segment.pcm().length);
+                        return "后段";
+                    }
+
+                    @Override
+                    public String name() {
+                        return "len-asr";
+                    }
+
+                    @Override
+                    public boolean isRunning() {
+                        return true;
+                    }
+
+                    @Override
+                    public void close() {}
+                };
+        RealtimeWebSocketHandler handler = newHandler(llm, asr);
+        FakeWebSocketSession client = new FakeWebSocketSession();
+        handler.afterConnectionEstablished(client.session);
+        List<Map<String, Object>> all = new ArrayList<>();
+        try {
+            sendJson(
+                    handler,
+                    client,
+                    "{\"type\":\"session.update\",\"session\":{\"turn_detection\":null}}");
+            awaitUntil(client, all, list -> hasType(list, "session.updated"), 3000);
+
+            byte[] beforeClear = sine24k(440, 0.45);
+            byte[] afterClear = sine24k(880, 0.12);
+
+            // append(A) -> clear -> append(B) -> commit：clear 只清 A，不得误删排在它后面的 B
+            sendPcmAppends(handler, client, beforeClear);
+            int mark = all.size();
+            sendJson(handler, client, "{\"type\":\"input_audio_buffer.clear\"}");
+            sendPcmAppends(handler, client, afterClear);
+            sendJson(handler, client, "{\"type\":\"input_audio_buffer.commit\"}");
+            awaitUntil(
+                    client,
+                    all,
+                    l ->
+                            hasType(
+                                    slice(l, mark),
+                                    "conversation.item.input_audio_transcription.completed"),
+                    4000);
+            List<Map<String, Object>> batch = slice(all, mark);
+            assertTrue(hasType(batch, "input_audio_buffer.cleared"), typesOf(batch));
+            assertTrue(hasType(batch, "input_audio_buffer.committed"), typesOf(batch));
+            assertFalse(hasType(batch, "error"), "clear 后追加的音频应可正常 commit: " + typesOf(batch));
+            assertEquals(1, seenLengths.size());
+            int committedLen = seenLengths.get(0);
+            int expectedAfterBytes = 16000 * 2 * 120 / 1000;
+            assertTrue(
+                    committedLen >= expectedAfterBytes / 2
+                            && committedLen <= expectedAfterBytes + 1024,
+                    "commit 的应只包含 clear 之后的 0.12s 音频（clear 前 0.45s 不应混入）：expected~"
+                            + expectedAfterBytes
+                            + " actual="
+                            + committedLen);
+        } finally {
+            handler.afterConnectionClosed(client.session, CloseStatus.NORMAL);
+        }
+    }
+
+    @Test
     void llmFailureDuringResponseCreateDoesNotWedgeResponseChannel() throws Exception {
         ScriptedLlm llm = new ScriptedLlm();
         RealtimeWebSocketHandler handler = newHandler(llm, fixedAsr(""));

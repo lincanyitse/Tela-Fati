@@ -426,7 +426,7 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
                 public void onNext(byte[] chunk) {
                     String responseId;
                     synchronized (Connection.this) {
-                        if (closed || generation != myGen) return;
+                        if (closed || generation != myGen || currentResponseIsManual) return;
                         responseId = currentResponseId;
                     }
                     if (responseId != null && chunk != null && chunk.length > 0) {
@@ -556,7 +556,19 @@ public class RealtimeWebSocketHandler extends TextWebSocketHandler {
                 if (pcm16k.length == 0 || closed) return;
 
                 if (manualTurnMode) {
-                    manualPcm16.write(pcm16k, 0, pcm16k.length);
+                    // 与 commit/clear 共用同一串行 requestExecutor 队列，保证按 WS 帧到达顺序写入，避免 clear 迟到重置误删后续音频
+                    try {
+                        requestExecutor.execute(() -> {
+                            synchronized (this) {
+                                if (closed) return;
+                                manualPcm16.write(pcm16k, 0, pcm16k.length);
+                            }
+                        });
+                    } catch (RuntimeException e) {
+                        if (!closed) {
+                            LOGGER.debug("手动音频写入任务提交失败（连接关闭中）: {}", e.getMessage());
+                        }
+                    }
                 } else {
                     try {
                         mic.submit(pcm16k);

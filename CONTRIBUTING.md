@@ -59,7 +59,7 @@ type(scope): 简明中文描述
 门禁与 CI 完全一致，绑定在 Maven `verify` 阶段：
 
 - **Spotless（管排版）**：`google-java-format` `AOSP` 风格（4 空格缩进）、移除未使用 import、import 排序、去行尾空格、末尾换行，以及根/子模块 `pom.xml` 的空白与换行检查。`.mvn/jvm.config` 已配置 `jdk.compiler` 模块开放参数，直接跑 `./mvnw` 即可。
-- **Checkstyle（管语义卫生与命名，不与格式化重叠）**：禁 Tab、禁行尾空白、禁通配符 import（测试里的 JUnit `Assertions.*` 静态通配允许）、`UnusedImports`、命名规范（`MethodName`/`ParameterName` 等驼峰）、空块需有注释说明、禁 `printStackTrace()`、禁库代码 `System.out`；并包含两条 JDK 语义规则：`StringLiteralEquality`（禁止字符串字面量 `==`/`!=` 比较）与 `MissingOverride`（带 `{@inheritDoc}` Javadoc 的覆写必须加 `@Override`）；以及禁止内联全限定类名（`UnnecessaryFullyQualifiedType` + `noInlineFqn` 正则，同名冲突消歧文件在 `suppressions.xml` 精确豁免）。
+- **Checkstyle（管语义卫生与命名，不与格式化重叠）**：禁 Tab、禁行尾空白、禁通配符 import（测试里的 JUnit `Assertions.*` 静态通配允许）、`UnusedImports`、命名规范（`MethodName`/`ParameterName` 等驼峰）、空块需有注释说明、禁 `printStackTrace()`、禁库代码 `System.out`；并包含两条 JDK 语义规则：`StringLiteralEquality`（禁止字符串字面量 `==`/`!=` 比较）与 `MissingOverride`（带 `{@inheritDoc}` Javadoc 的覆写必须加 `@Override`）；以及禁止内联全限定类名（`UnnecessaryFullyQualifiedType` + `noInlineFqn` 正则，同名冲突消歧文件在 `suppressions.xml` 精确豁免；正则不跨字符串字面量匹配，同行字符串字面量之后的嵌套 FQN 属已知漏检盲区，由评审兜底）。
   - 配置文件：`config/checkstyle/checkstyle.xml`。
   - 豁免文件：`config/checkstyle/suppressions.xml`。**豁免必须精确到具体规则与文件**，禁止整模块或宽泛正则放水。现有两处合法豁免：`LlmDemoRunner` 的 `System.out`（控制台逐字打印回复）、`TelaAudioLibrary` 的方法/参数命名（JNA Direct Mapping 必须与 C 符号一致）。
 
