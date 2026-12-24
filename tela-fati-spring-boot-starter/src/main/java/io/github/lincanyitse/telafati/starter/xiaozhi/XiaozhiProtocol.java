@@ -5,7 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * xiaozhi-esp32 WebSocket 协议编解码（依据官方 docs/websocket_zh.md，v1 二进制 Opus 帧）。 纯函数 + 自研 Json，未知消息宽容返回
+ * xiaozhi-esp32 WebSocket 协议编解码（依据官方 docs/websocket.md，支持 v1/v2/v3 二进制帧，JSON 消息纯函数处理）。 未知消息宽容返回
  * {@link DeviceEvent.Unknown}。
  */
 public final class XiaozhiProtocol {
@@ -19,6 +19,7 @@ public final class XiaozhiProtocol {
      *   <li>{@link Hello} — {@code hello}（连接握手，协商音频参数）
      *   <li>{@link Listen} — {@code listen}（manual/auto/realtime 模式控制）
      *   <li>{@link Abort} — {@code abort}（设备打断当前播放）
+     *   <li>{@link Goodbye} — {@code goodbye}（关闭音频会话；收到后不应回发 goodbye）
      *   <li>{@link Unknown} — 未识别或损坏的消息
      * </ul>
      */
@@ -50,6 +51,13 @@ public final class XiaozhiProtocol {
         record Abort(String reason) implements DeviceEvent {}
 
         /**
+         * {@code goodbye}：设备主动结束当前语音会话（服务端收到后关闭会话且不回发 goodbye）。
+         *
+         * @param sessionId 会话 ID（可空串）
+         */
+        record Goodbye(String sessionId) implements DeviceEvent {}
+
+        /**
          * 未识别或损坏的设备消息。
          *
          * @param type 原始 type 字段，或占位串 {@code <invalid-json>}
@@ -66,6 +74,11 @@ public final class XiaozhiProtocol {
     public static DeviceEvent parseDeviceEvent(String json) {
         Map<String, Object> root = Json.tryParseObject(json);
         if (root == null) return new DeviceEvent.Unknown("<invalid-json>");
+        return parseDeviceEvent(root);
+    }
+
+    /** 从已解析的 JSON 根对象构造设备事件（供已解析过 JSON 的传输适配器复用，避免重复解析）。 */
+    static DeviceEvent parseDeviceEvent(Map<String, Object> root) {
         String type = Json.str(root.get("type"), "");
         return switch (type) {
             case "hello" ->
@@ -79,6 +92,7 @@ public final class XiaozhiProtocol {
                             Json.str(root.get("mode"), "auto"),
                             Json.str(root.get("text"), null));
             case "abort" -> new DeviceEvent.Abort(Json.str(root.get("reason"), ""));
+            case "goodbye" -> new DeviceEvent.Goodbye(Json.str(root.get("session_id"), ""));
             default -> new DeviceEvent.Unknown(type);
         };
     }
@@ -102,7 +116,22 @@ public final class XiaozhiProtocol {
      * @return JSON 文本帧
      */
     public static String serverHello(String sessionId, int sampleRate, int frameDurationMs) {
+        return serverHello(sessionId, sampleRate, frameDurationMs, 1);
+    }
+
+    /**
+     * 生成带协商版本字段的服务端 {@code hello}（version 不为 1 时附带 {@code "version"} 字段）。
+     *
+     * @param sessionId 会话 ID
+     * @param sampleRate 下行采样率
+     * @param frameDurationMs 下行帧长（毫秒）
+     * @param version 协商的二进制协议版本（1/2/3）
+     * @return JSON 文本帧
+     */
+    public static String serverHello(
+            String sessionId, int sampleRate, int frameDurationMs, int version) {
         Map<String, Object> message = base("hello", sessionId);
+        if (version != 1) message.put("version", version);
         message.put("transport", "websocket");
         Map<String, Object> audio = new LinkedHashMap<>();
         audio.put("format", "opus");

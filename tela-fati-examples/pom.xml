@@ -38,6 +38,10 @@
         </dependency>
         <dependency>
             <groupId>io.github.lincanyitse</groupId>
+            <artifactId>tela-fati-mqtt</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.lincanyitse</groupId>
             <artifactId>tela-fati-codec</artifactId>
         </dependency>
         <dependency>

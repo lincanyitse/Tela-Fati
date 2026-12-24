@@ -21,6 +21,7 @@
     <modules>
         <module>tela-fati-bom</module>
         <module>tela-fati-core</module>
+        <module>tela-fati-mqtt</module>
         <module>tela-fati-vad</module>
         <module>tela-fati-asr</module>
         <module>tela-fati-llm</module>

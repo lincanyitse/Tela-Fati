@@ -29,6 +29,8 @@ class ConfigurationMetadataTest {
         int withChineseDesc = 0;
         String llmProviderDesc = null;
         String providersDesc = null;
+        String mqttEnabledDesc = null;
+        String mqttReplyTopicDesc = null;
         for (Object item : props) {
             Map<String, Object> p = Json.asObject(item);
             if (p == null) continue;
@@ -38,11 +40,16 @@ class ConfigurationMetadataTest {
                 withChineseDesc++;
                 if ("tela.fati.llm.provider".equals(p.get("name"))) llmProviderDesc = s;
                 if ("tela.fati.providers".equals(p.get("name"))) providersDesc = s;
+                if ("tela.fati.xiaozhi.mqtt.enabled".equals(p.get("name"))) mqttEnabledDesc = s;
+                if ("tela.fati.xiaozhi.mqtt.reply-topic".equals(p.get("name")))
+                    mqttReplyTopicDesc = s;
             }
         }
         assertTrue(withChineseDesc >= 20, "含中文描述的属性过少: " + withChineseDesc);
         assertNotNull(llmProviderDesc, "tela.fati.llm.provider 缺少中文描述");
         assertNotNull(providersDesc, "tela.fati.providers Map 注册表缺少中文描述（含 additional 元数据合并）");
+        assertNotNull(mqttEnabledDesc, "tela.fati.xiaozhi.mqtt.enabled 缺少中文描述");
+        assertNotNull(mqttReplyTopicDesc, "tela.fati.xiaozhi.mqtt.reply-topic 缺少中文描述");
         assertNotNull(Json.asList(root.get("hints")), "additional 元数据 hints 未合并到配置元数据 JSON");
     }
 }

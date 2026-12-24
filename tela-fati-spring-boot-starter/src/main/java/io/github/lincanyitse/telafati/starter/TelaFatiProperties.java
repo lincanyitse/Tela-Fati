@@ -548,6 +548,9 @@ public class TelaFatiProperties {
         /** Bearer 鉴权密钥；空表示不鉴权。 */
         private String apiKey;
 
+        /** 内嵌 MQTT + UDP 传输桥配置（独立于 WebSocket 端点开关）。 */
+        private Mqtt mqtt = new Mqtt();
+
         public boolean isEnabled() {
             return enabled;
         }
@@ -562,6 +565,108 @@ public class TelaFatiProperties {
 
         public void setApiKey(String apiKey) {
             this.apiKey = apiKey;
+        }
+
+        public Mqtt getMqtt() {
+            return mqtt;
+        }
+
+        public void setMqtt(Mqtt mqtt) {
+            this.mqtt = mqtt == null ? new Mqtt() : mqtt;
+        }
+    }
+
+    /** xiaozhi MQTT + UDP 传输桥配置（{@code tela.fati.xiaozhi.mqtt}，需存在 tela-fati-mqtt 模块）。 */
+    public static class Mqtt {
+
+        /** 是否启用内嵌 MQTT Broker 与 UDP 音频网关，默认 false。 */
+        private boolean enabled = false;
+
+        /** MQTT TCP 与 UDP Socket 绑定地址，默认 0.0.0.0。 */
+        private String bindAddress = "0.0.0.0";
+
+        /** MQTT 3.1.1 TCP 监听端口（0 表示随机端口），默认 1883。 */
+        private int port = 1883;
+
+        /** UDP 音频监听端口（0 表示随机端口），默认 8884。 */
+        private int udpPort = 8884;
+
+        /** 下发给设备的公网/可达 UDP 地址（udp.server）；留空自动取设备 MQTT 连接的服务端本地地址。 */
+        private String publicHost;
+
+        /** 静态 MQTT 用户名；与 password 任一非空时强制校验 CONNECT 凭据。 */
+        private String username;
+
+        /** 静态 MQTT 密码（常量时间比对，不写入日志）。 */
+        private String password;
+
+        /**
+         * 下行 JSON 的 MQTT PUBLISH topic 模板，支持 {clientId}、{mac} 占位符；空默认 devices/p2p/&lt;mac下划线&gt;。
+         */
+        private String replyTopic;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getBindAddress() {
+            return bindAddress;
+        }
+
+        public void setBindAddress(String bindAddress) {
+            this.bindAddress = bindAddress;
+        }
+
+        public int getPort() {
+            return port;
+        }
+
+        public void setPort(int port) {
+            this.port = port;
+        }
+
+        public int getUdpPort() {
+            return udpPort;
+        }
+
+        public void setUdpPort(int udpPort) {
+            this.udpPort = udpPort;
+        }
+
+        public String getPublicHost() {
+            return publicHost;
+        }
+
+        public void setPublicHost(String publicHost) {
+            this.publicHost = publicHost;
+        }
+
+        public String getUsername() {
+            return username;
+        }
+
+        public void setUsername(String username) {
+            this.username = username;
+        }
+
+        public String getPassword() {
+            return password;
+        }
+
+        public void setPassword(String password) {
+            this.password = password;
+        }
+
+        public String getReplyTopic() {
+            return replyTopic;
+        }
+
+        public void setReplyTopic(String replyTopic) {
+            this.replyTopic = replyTopic;
         }
     }
 
