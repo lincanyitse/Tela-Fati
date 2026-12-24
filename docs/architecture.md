@@ -91,20 +91,21 @@ flowchart TB
 
 ## Maven 模块职责与依赖边界
 
-根项目 `io.github.lincanyitse:tela-fati-parent:1.0-SNAPSHOT`（`pom` 聚合），包含 **11 个模块**（1 个 BOM + 10 个 JAR 模块）：
+根项目 `io.github.lincanyitse:tela-fati-parent:1.0-SNAPSHOT`（`pom` 聚合），包含 **12 个模块**（1 个 BOM + 11 个 JAR 模块）：
 
 | 模块 | packaging | 生产环境编译依赖（不含 JDK 与 test 作用域） | 职责说明 |
 | --- | --- | --- | --- |
 | `tela-fati-bom` | `pom` | 仅 `dependencyManagement` 导入 `spring-boot-dependencies` | 统一导出 TelaFati 全部模块、`sherpa-onnx-jvm` 及各平台 `sherpa-onnx-native-lib-*`、`jna` 的精确版本 |
-| `tela-fati-core` | `jar` | 无 | `TelaEngine`、事件模型、`Pcm16`/`PcmFrames`/`SpeechSegment`/`WavFile`、麦克风/扬声器、`FlowPublishers`/`FlowCollectors`、`SentenceSplitter`、`Json` |
+| `tela-fati-core` | `jar` | 无 | `TelaEngine`、事件模型（含 `ToolCallEvent`）、`Pcm16`/`PcmFrames`/`SpeechSegment`/`WavFile`、麦克风/扬声器、`FlowPublishers`/`FlowCollectors`、`SentenceSplitter`、`Json` |
+| `tela-fati-mqtt` | `jar` | 无（纯 JDK 网络与加密，测试仅 JUnit） | 自研 MQTT 3.1.1 报文编解码（`mqtt.codec`）、内嵌 Broker（`mqtt.broker`）与客户端（`mqtt.client`）、通配符匹配 `MqttTopics`（零第三方运行时依赖） |
 | `tela-fati-vad` | `jar` | `core` | `VadEngine`、`StreamingVadEngine`、`KeywordSpotter` SPI；零模型内置 `AdaptiveVadEngine`（能量 dB + 过零率 + 噪声底估计 + pre-roll 缓冲） |
 | `tela-fati-asr` | `jar` | `core` | `AsrEngine`（`transcribe(SpeechSegment)`）与 `StreamingAsrEngine`（`Flow` 流式转写接口） |
 | `tela-fati-llm` | `jar` | `core` | `LlmEngine`、`StreamingLlmEngine`（`Flow.Publisher<TelaFatiEvent>` 输出 `LlmDeltaEvent` / `LlmDoneEvent`） |
 | `tela-fati-tts` | `jar` | `core` | `TtsEngine`、`StreamingTtsEngine`（声明 `outputEncoding()`、`outputSampleRate()`、`outputChannels()`） |
 | `tela-fati-codec` | `jar` | `core`、`net.java.dev.jna:jna` | JNA 绑定与原生加载、`OpusEncoder/Decoder`、`Mp3Encoder/Decoder`、`SpeexEncoder/Decoder`、`AudioResampler`、`PcmPreprocessor`、`OggOpusWriter/Reader`、JAR 内嵌 native 打包 |
 | `tela-fati-local` | `jar` | `core`、`vad`、`asr`、`llm`、`tts`、`codec`、`sherpa-onnx-jvm`、按 OS profile 的 `sherpa-onnx-native-lib-*` | sherpa-onnx 本地模型实现、`OllamaLlmEngine`、`OpenAiLlmEngine`、`EdgeTtsEngine`、`PcmTtsEngine`、`ModelFiles` |
-| `tela-fati-spring-boot-starter` | `jar` | `core`、`vad`、`asr`、`llm`、`tts`、`codec`、`spring-boot-starter`、`local`（optional）、`spring-boot-starter-websocket`（optional）、`spring-boot-configuration-processor`（optional） | 自动装配、`TelaFatiProperties`、`ChatSession`、`TelaFatiPipeline`、`VoicePipeline`、`WakeWordGate`、`EngineSessionGuard`、双协议 WebSocket 服务端 |
-| `tela-fati-examples` | `jar`（Spring Boot repackage fat jar） | `spring-boot-starter` + `spring-boot-starter-websocket` + `tela-fati-spring-boot-starter` + `tela-fati-local` + `tela-fati-codec` | 演示入口与 6 类 `CommandLineRunner`；`-Pall-natives` 可把全部 6 个平台的 sherpa native jar 打入 fat jar |
+| `tela-fati-spring-boot-starter` | `jar` | `core`、`vad`、`asr`、`llm`、`tts`、`codec`、`spring-boot-starter`、`local`（optional）、`mqtt`（optional）、`spring-boot-starter-websocket`（optional）、`spring-boot-configuration-processor`（optional） | 自动装配、`TelaFatiProperties`、`ChatSession`、`TelaFatiPipeline`、`VoicePipeline`、`WakeWordGate`、`EngineSessionGuard`、Realtime 与 xiaozhi 协议端点（含 xiaozhi MQTT+UDP 可选网关） |
+| `tela-fati-examples` | `jar`（Spring Boot repackage fat jar） | `spring-boot-starter` + `spring-boot-starter-websocket` + `tela-fati-spring-boot-starter` + `tela-fati-local` + `tela-fati-mqtt` + `tela-fati-codec` | 演示入口与 6 类 `CommandLineRunner`；`-Pall-natives` 可把全部 6 个平台的 sherpa native jar 打入 fat jar |
 
 所有 `tela-fati-*` 模块自身的 `pom.xml` 都显式导入 `tela-fati-bom` 的 `dependencyManagement`，保证即使某个模块被单独构建也不会因缺版本号失败。
 
@@ -181,6 +182,7 @@ native/
 | `FINAL_TRANSCRIPT` | `TranscriptEvent`（`isPartial() == false`） | 流式 ASR 最终一句识别结果（实现 `TextEvent`） |
 | `LLM_DELTA` | `LlmDeltaEvent` | LLM 流式文本增量（实现 `TextEvent`） |
 | `LLM_DONE` | `LlmDoneEvent` | LLM 一轮生成结束（**注意**：`LlmDoneEvent` 是独立类，不实现 `TextEvent`，不会向分句器注入空文本） |
+| `TOOL_CALL` | `ToolCallEvent` | 单次完整工具调用（`id`/`name`/`arguments`/`index`，流式参数聚合完成后发射一次；不实现 `TextEvent`） |
 | `TTS_AUDIO` | 预留给 TTS 音频事件类型 | 当前 `StreamingTtsEngine` 流式接口直接发 `byte[]` 音频块 |
 | `ERROR` | 预留给错误事件类型 | 引擎错误默认经 `Flow.Subscriber.onError(Throwable)` 下发 |
 
@@ -239,13 +241,14 @@ stateDiagram-v2
 
 ## Spring Boot 装配模型
 
-自动装配入口文件为 `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`，声明三个自动配置类：
+自动装配入口文件为 `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`，声明四个自动配置类：
 
 | 自动配置类 | 开启条件（全部满足） | 主要 Bean |
 | --- | --- | --- |
 | `TelaFatiAutoConfiguration` | 类路径存在 Spring 上下文（由 starter 引入）；LLM/ASR/TTS 另带 `@ConditionalOnClass(name="...ProviderEngineFactory")` 保护 optional `local` | 默认 `StreamingVadEngine`（`adaptive` 或 `silero`）、`StreamingLlmEngine`（默认 `ollama` / `openai` / `providers` 注册名）、条件装配的 `StreamingTtsEngine`（`edge` / `tts.model-path` / `providers` 注册名）、条件装配的 `AsrEngine`（`asr.model-dir` / `providers` 注册名）、可选标点装饰、`EngineSessionGuard`、`EmotionResolver`、以及依赖齐备时的 `TelaFatiPipeline` 与 `VoicePipeline` |
 | `RealtimeAutoConfiguration` | `tela.fati.realtime.enabled=true`、类路径有 `TextWebSocketHandler` 与 `local` 的 `PcmTtsEngine`（字符串 `name` 条件）、VAD/ASR/LLM/TTS 四个 Bean 全部存在 | 把 `RealtimeWebSocketHandler` 注册到 `/v1/realtime`（`WebSocketConfigurer`） |
-| `XiaozhiAutoConfiguration` | `tela.fati.xiaozhi.enabled=true`、类路径有 `AbstractWebSocketHandler` 与 `local` 的 `PcmTtsEngine`、四个引擎 Bean 全部存在 | 把 `XiaozhiWebSocketHandler` 注册到 `/xiaozhi/v1/` |
+| `XiaozhiAutoConfiguration` | `tela.fati.xiaozhi.enabled=true`、类路径有 `AbstractWebSocketHandler` 与 `local` 的 `PcmTtsEngine`、四个引擎 Bean 全部存在 | 把 `XiaozhiWebSocketHandler`（支持 v1/v2/v3 二进制帧）注册到 `/xiaozhi/v1/` |
+| `XiaozhiMqttAutoConfiguration` | `tela.fati.xiaozhi.mqtt.enabled=true`（默认 false）、类路径存在 `mqtt` 的 `MqttServer` 与 `local` 的 `PcmTtsEngine`（字符串 `name` 条件）、四个引擎 Bean 全部存在 | 返回 `SmartLifecycle` 类型接口的 `xiaozhiMqttGateway` Bean（实例为 `XiaozhiMqttGateway`，内嵌 MQTT Broker 与 AES-128-CTR UDP 网关，与 WS 共享 `EngineSessionGuard`；与 WebSocket 端点开关互相独立） |
 
 所有默认引擎 Bean 都带 `@ConditionalOnMissingBean(...)`——**用户在 `@Configuration` 中自定义的同名 SPI Bean 永远优先于自动装配**，方便替换为云服务（如自建 OpenAI 兼容 ASR/TTS 网关）或 mock。默认 `application.yml` 中 `spring.main.web-application-type: none`（示例模块为非 Web 命令行演示准备），启动 WebSocket 服务端时必须显式开启 servlet Web 环境（`--spring.main.web-application-type=servlet`），否则 Spring Boot 不会启动 Tomcat 监听端口。
 

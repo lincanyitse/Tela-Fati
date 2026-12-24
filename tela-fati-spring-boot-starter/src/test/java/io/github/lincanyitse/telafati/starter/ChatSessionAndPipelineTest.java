@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import io.github.lincanyitse.telafati.event.LlmDeltaEvent;
 import io.github.lincanyitse.telafati.event.TelaFatiEvent;
+import io.github.lincanyitse.telafati.event.ToolCallEvent;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
 import io.github.lincanyitse.telafati.reactive.FlowCollectors;
 import io.github.lincanyitse.telafati.reactive.FlowPublishers;
@@ -95,6 +96,83 @@ class ChatSessionAndPipelineTest {
         List<byte[]> audio = FlowCollectors.collectList(pipeline.speak("hi"));
         assertEquals(List.of("第一句。", "第二句！", "尾巴"), spoken);
         assertEquals(spoken.size(), audio.size());
+    }
+
+    @Test
+    void speakEventsForwardsToolCallsAndChatSessionExtraOptionsWorks() {
+        // 自定义流让事件流带 ToolCallEvent
+        StreamingLlmEngine toolLlm =
+                new StreamingLlmEngine() {
+                    @Override
+                    public Flow.Publisher<TelaFatiEvent> chatStream(
+                            String prompt, Map<String, Object> options) {
+                        return FlowPublishers.of(
+                                new ToolCallEvent("c1", "f", "{}", 0), new LlmDeltaEvent("调用完成。"));
+                    }
+
+                    @Override
+                    public String name() {
+                        return "tool-llm";
+                    }
+
+                    @Override
+                    public boolean isRunning() {
+                        return true;
+                    }
+
+                    @Override
+                    public void close() {}
+                };
+        List<String> spoken = new ArrayList<>();
+        StreamingTtsEngine tts =
+                new StreamingTtsEngine() {
+                    @Override
+                    public Flow.Publisher<byte[]> synthesizeStream(
+                            String text, Map<String, Object> options) {
+                        spoken.add(text);
+                        return FlowPublishers.of(new byte[] {1, 2});
+                    }
+
+                    @Override
+                    public String name() {
+                        return "t";
+                    }
+
+                    @Override
+                    public boolean isRunning() {
+                        return true;
+                    }
+
+                    @Override
+                    public void close() {}
+                };
+        TelaFatiPipeline pipeline = new TelaFatiPipeline(toolLlm, tts);
+        List<ToolCallEvent> tools = new ArrayList<>();
+        List<byte[]> audio =
+                FlowCollectors.collectList(
+                        pipeline.speakEvents(
+                                toolLlm.chatStream("hi", Map.of()),
+                                Map.of(),
+                                e -> {
+                                    if (e instanceof ToolCallEvent tc) tools.add(tc);
+                                }));
+        assertEquals(1, tools.size());
+        assertEquals("f", tools.get(0).name());
+        assertEquals(List.of("调用完成。"), spoken);
+        assertEquals(1, audio.size());
+
+        // ChatSession.chatStream(text, extraOptions) 合并 tools 并记录历史
+        FakeLlm base = new FakeLlm();
+        ChatSession cs = new ChatSession(base, "sys", 5);
+        FlowCollectors.collectList(
+                cs.chatStream("带工具提问", Map.of("tools", List.of(Map.of("type", "function")))));
+        assertEquals("带工具提问", cs.history().get(0).get("content"));
+        assertNotNull(base.captured.get(0).get("tools"));
+        assertEquals("sys", base.captured.get(0).get("system"));
+
+        // userText=null 时只透传不自动写历史
+        FlowCollectors.collectList(cs.chatStream(null, Map.of("tools", List.of())));
+        assertEquals(2, cs.history().size(), "userText=null 的工具续轮不应额外写入 user/assistant 历史");
     }
 
     @Test

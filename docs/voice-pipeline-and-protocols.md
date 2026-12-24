@@ -151,10 +151,14 @@
 
 | 客户端 `type` | 解析结果 | 服务端处理与响应 |
 | --- | --- | --- |
-| `session.update` | `ClientEvent.SessionUpdate(instructions, voice)` | 读取 `session.instructions` 与声音配置（声音字段优先 `session.audio.output.voice`，兼容旧字段 `session.voice`）。当前 Handler 在 `instructions != null` 时调用 `connection.chat.setSystemPrompt(instructions)` 更新系统提示词，并回服务端事件 `session.updated`（注：`voice` 仅被解析进记录，当前版本不会在运行期替换已注入 TTS 实例的音色） |
-| `input_audio_buffer.append` | `ClientEvent.AudioAppend(byte[] pcm24k)` | `audio` 字段 Base64 解码（非法 Base64 转为 `Unknown("<invalid-base64>")` 忽略），送入上行重采样器再喂给 `VoicePipeline` |
-| `response.cancel` | `ClientEvent.ResponseCancel()` | 取消当前正在进行的回复，触发当前回复结束状态 `cancelled` |
-| 其它任何 `type` | `ClientEvent.Unknown(type)` | 忽略，保持连接（例如 `input_audio_buffer.commit`、`response.create` 等当前版本作为未知事件宽容忽略） |
+| `session.update` | `ClientEvent.SessionUpdate(...)`（含 `instructions`/`voice` 及 `hasTurnDetection`/`turnDetection`/`hasTools`/`tools`/`hasToolChoice`/`toolChoice`） | 读取 `session.instructions` 与声音（`session.audio.output.voice` 或 `session.voice`）。`turn_detection` 同时支持 GA 路径 `session.audio.input.turn_detection` 与 beta 路径 `session.turn_detection`（显式 `null` 切手动模式，`{type:"server_vad"}` 或 `{type:"semantic_vad"}` 切服务端 VAD；**未提供该键则保持当前模式不变**）。回 `session.updated`（含生效快照）。工具列表非空时切到支持工具的 VAD 监听管线；手动模式下 `voice` 会作为 `voice` 选项透传给支持该选项的 TTS |
+| `input_audio_buffer.append` | `ClientEvent.AudioAppend(byte[] pcm24k)` | `audio` Base64 解码（非法 Base64 返回 `Unknown`）。经重采样器从 24kHz 转到 16kHz（含奇数字节跨块对齐）：手动模式写入输入缓冲，服务端 VAD 模式喂给 VAD 管线 |
+| `input_audio_buffer.commit` | `ClientEvent.InputAudioCommit` | 手动提交当前输入缓冲（串行在请求队列执行 ASR，保证后续 `response.create` 看到转写文本）。空缓冲回 `error`（code `input_audio_buffer_empty`），不触发回复；非空回 `input_audio_buffer.committed` 与 `conversation.item.input_audio_transcription.completed` 并把文本加入会话上下文 |
+| `input_audio_buffer.clear` | `ClientEvent.InputAudioClear` | 清空未提交输入缓冲并回 `input_audio_buffer.cleared` |
+| `response.create` | `ClientEvent.ResponseCreate(responseOverrides)` | 主动触发一轮回复：读取已提交或经 `conversation.item.create` 加入的用户文本、已完成回答的 assistant 文本回复与工具上下文（也可取 `response.input` 文本项）。`response.instructions`/`tools`/`tool_choice` 覆盖会话级同名配置（单次生效）。上下文为空时报 `error`（code `no_input`）而不发 `response.created` |
+| `conversation.item.create` | `ClientEvent.ConversationItemCreate(item, previousItemId)` | 支持 `item.type="message"`（提取 `content` 中的 `input_text`/`text` 文本入上下文）与 `item.type="function_call_output"`（`call_id`+`output` 作为 `role:"tool"` 消息加入 LLM 上下文）；成功依次回 `conversation.item.added` 与 `conversation.item.done` 两个事件 |
+| `response.cancel` | `ClientEvent.ResponseCancel()` | **立即在调用线程取消**当前进行中的回答（不进排队队列），级联取消 LLM 与当前 TTS 订阅，并严格只发一次 `response.done(status="cancelled")`。默认 VAD 模式下取消后重启干净的 VAD 监听流以继续后续对话 |
+| 其它任何 `type` | `ClientEvent.Unknown(type)` | 记 debug 日志并回 `error`（code `unknown_event`），不抛异常、不断开连接 |
 
 ### 服务端 -> 客户端事件
 
@@ -163,14 +167,28 @@
 | 事件 `type` | 字段 | 触发时机 |
 | --- | --- | --- |
 | `session.created` | `session: {id, object: "realtime.session", model}` | 连接建立成功 |
-| `session.updated` | `session: {id}` | 收到并处理 `session.update` |
-| `input_audio_buffer.speech_started` | — | 上行 VAD 检出用户说话开始（`onSpeechStart` 回调） |
-| `input_audio_buffer.speech_stopped` | — | 上行 VAD 检出语音段结束 |
-| `conversation.item.input_audio_transcription.completed` | `item_id`, `transcript` | ASR 识别出一句用户文本（`onUserText` 回调） |
-| `response.created` | `response: {id}` | 开始生成一条新回复 |
-| `response.audio.delta` | `response_id`, `delta`（24kHz PCM16 base64） | 每块 TTS 合成 PCM 就绪时发送（打断后旧 generation 的迟到音频已被拦截，不会发出） |
-| `response.done` | `response: {id, status}`（`status` 为 `"completed"` 或 `"cancelled"`） | 每条回复结束（严格一次） |
-| `error` | `error: {type?, code, message}` | 鉴权失败或运行期错误上报 |
+| `session.updated` | `session: {id, instructions?, turn_detection?, tools?, tool_choice?}` | 收到并处理 `session.update`（`turn_detection: null` 表示当前为手动模式） |
+| `input_audio_buffer.committed` | `item_id`, `previous_item_id?` | 手动 `input_audio_buffer.commit` 缓冲非空并已受理 |
+| `input_audio_buffer.cleared` | —（仅 `event_id`/`type`） | 收到 `input_audio_buffer.clear` 并清空缓冲 |
+| `input_audio_buffer.speech_started` | — | 服务端 VAD 检出用户说话开始 |
+| `input_audio_buffer.speech_stopped` | — | 服务端 VAD 检出语音段结束 |
+| `conversation.item.added` / `conversation.item.done` | `item`（补 `id`、`object:"realtime.item"`、`status:"completed"`）、`previous_item_id?` | 收到 `conversation.item.create` 后依次发送这两个回执事件 |
+| `conversation.item.input_audio_transcription.completed` | `item_id`, `transcript` | ASR 识别出一句用户文本（手动 commit 时 `item_id` 与同次 `committed` 一致） |
+| `response.created` | `response: {id}` | 开始生成一条新回复（串行请求队列保证先于该回答其它事件发出） |
+| `response.output_audio.delta` | `response_id`, `delta`（24kHz PCM16 base64） | 每块 TTS 合成 PCM 就绪时发送（GA 事件名；打断/取消后旧 generation 迟到音频被拦截不发出） |
+| `response.output_item.added` / `response.output_item.done` | `response_id`, `output_index`, `item` | 工具调用回复输出项开始与完成（`item.type="function_call"`，`item` 含 `id`、`call_id`、`name`、`arguments`、`object:"realtime.item"`、`status`） |
+| `response.function_call_arguments.delta` | `response_id`, `item_id`, `output_index`, `call_id`, `delta` | 工具参数增量事件（本实现聚合完整参数后作为一次 `delta` 发送） |
+| `response.function_call_arguments.done` | `response_id`, `item_id`, `output_index`, `call_id`, `name`, `arguments` | 单次函数调用参数完整生成事件（官方 GA 字段全齐） |
+| `response.done` | `response: {id, status, output?}`（`status` 为 `"completed"`/`"cancelled"`/`"failed"`；工具调用轮 `output` 携带 `function_call` 项列表） | 每条回复严格只发送一次 `response.done` |
+| `error` | `error: {type, code, message}`（如 `invalid_request_error` / `server_error`） | 鉴权失败、空缓冲 commit、无上下文 `response.create`、运行期错误等上报，不因此断开连接 |
+
+### 手动模式、多轮上下文与 function calling 说明
+
+- **默认行为不变**：客户端不发 `session.update`（或不传 `turn_detection` 键）时，默认处于 `server_vad` 自动模式，仍走常驻 `VoicePipeline` 的 VAD -> ASR -> LLM -> TTS 自动切句与 barge-in 流程。
+- **push-to-talk（按键说话）典型时序**：`session.update`（`turn_detection: null`） -> `input_audio_buffer.append`（若干） -> `input_audio_buffer.commit` -> 收到 `committed` + 转写 `completed` -> `response.create` -> 收到 `response.created` + 音频 delta + `response.done`。所有 commit 与 response.create 在同一个串行请求队列上依次执行，保证 `response.create` 一定读到前序 `commit` 已写入上下文的转写文本。
+- **工具定义格式桥接**：OpenAI Realtime 的 function tool 是**扁平**结构 `{"type":"function","name":...,"description":...,"parameters":...}`，`tool_choice` 指定函数也是扁平 `{type:"function",name:...}`；而底层 `OpenAiLlmEngine`（Chat Completions）要求**嵌套**结构 `{"type":"function","function":{...}}` 与 `{type:"function",function:{name:...}}`。Handler 自动完成扁平 -> 嵌套转换（已含 `function` 键的嵌套格式原样透传），无需调用方手动转换。
+- **工具闭环流程**：模型产出工具调用时（要求注入的 `StreamingLlmEngine` 发出 `ToolCallEvent`，当前 `OpenAiLlmEngine` 已支持）依次发 `response.output_item.added` -> `response.function_call_arguments.delta` -> `response.function_call_arguments.done` -> `response.output_item.done` -> `response.done`（`response.output` 含 `function_call` 项，同时把标准 assistant `tool_calls` 消息写入上下文）。客户端本地执行函数后回 `conversation.item.create`（`type:"function_call_output"`，`call_id`、`output`） -> 收到 `added`/`done` -> 再发 `response.create`，Handler 以 `prompt=null` + 含 `role:"tool"` 完整 `messages` 快照调 LLM 生成语音回复。
+- **未识别事件与固定音频格式**：未知 `type` 回 `error(code="unknown_event")` 不断连；协议音频采样率固定 **24kHz 单声道 PCM16**（上行按 24kHz 入站重采样到 16kHz，下行统一归一化为 24kHz；暂不处理 G.711 `pcmu`/`pcma` 与非 24k 动态 `format` 切换）。
 
 ### 最小测试方式
 
@@ -194,7 +212,9 @@ java --enable-native-access=ALL-UNNAMED \
 
 ## xiaozhi-esp32 服务端
 
-实现开源硬件项目 xiaozhi-esp32 的 WebSocket 协议 v1（依据其官方文档 `docs/websocket_zh.md`）。编码全部走自研 C wrapper Opus 编解码，无需 `opus-java`。
+实现开源硬件项目 xiaozhi-esp32 的 WebSocket 协议（依据官方 `docs/websocket.md` 与 `BinaryProtocol2`/`BinaryProtocol3` 源码定义），支持 **v1、v2、v3** 三种二进制帧格式，并可与内嵌 **MQTT + UDP（AES-128-CTR）** 传输桥同时或独立启用。编码全部走自研 C wrapper Opus 编解码，无需 `opus-java`。
+
+语音对话状态机（`hello`/`listen`/`abort`/`goodbye`、manual/auto/realtime 三模式、唤醒词门控、`tts start`/`stop` 配对与 pacing 发送）已抽取为传输无关的 `XiaozhiSession`，WebSocket 适配器与 MQTT+UDP 网关复用同一实现。
 
 ### 启用与连接参数
 
@@ -203,7 +223,16 @@ java --enable-native-access=ALL-UNNAMED \
 - 鉴权：当 `tela.fati.xiaozhi.api-key` 非空时，握手请求头 `Authorization` 必须等于 `"Bearer " + apiKey`。设备端通常用 `Authorization: Bearer <token>` 头配置服务端 token。
 - 帧格式：
   - **文本帧**：UTF-8 JSON；
-  - **二进制帧**：**v1 裸 Opus 压缩包**（payload 直接就是一个 Opus packet，**没有**版本号/序号/时间戳二进制头！这与 xiaozhi v2/v3 二进制帧协议头不同，对接 ESP32 固件时请把协议版本设为 1）。上行解码失败只记 WARN 日志丢弃该帧，不断连。
+  - **二进制帧**：按当前会话协商的 `binaryVersion`（1/2/3）解析与封装：
+
+    | 版本 | 头部布局 | 说明 |
+    | --- | --- | --- |
+    | v1（默认） | 无额外头（裸 Opus 包） | 整帧即一个 Opus 包 |
+    | v2 | 16 字节大端头：`version:u16`、`type:u16`、`reserved:u32`、`timestamp:u32`、`payload_size:u32` + payload | `type` 0=Opus、1=UTF-8 JSON；`timestamp` 为毫秒媒体时间戳 |
+    | v3 | 4 字节头：`type:u8`、`reserved:u8`、`payload_size:u16`（大端） + payload | `type` 0=Opus、1=JSON，无 timestamp（按 0 处理） |
+
+  - **版本协商规则**：连接建立时先读握手头 `Protocol-Version`（`"2"`->2、`"3"`->3，其它/缺失为 1）；收到 `hello` 时若 JSON **显式包含 `version` 键**且值为 1/2/3 则用它覆盖，非法值回退 1；若 `hello` 不含 `version` 键则保留握手头版本。服务端 `hello` 响应固定带 `transport: "websocket"`，在版本不为 1 时额外带 `"version": <2或3>`。
+  - **容错细节**：v2 解码器按偏移读 `type`/`timestamp`/`payload_size`，**不死磕头部 `version` 字段必须等于 2**（兼容官方 MQTT 网关桥接帧前 8 字节全 0 的写法）；帧长小于头长、`payload_size` 超出剩余字节（用 `long` 防溢出计算）、空帧或未知 `type` 一律静默忽略（debug 日志），**不抛异常、不断连**。`type=1` 的负载按 UTF-8 JSON 走与文本帧相同的 JSON 分发。下行 v2 的 `timestamp` 按已编码帧数乘以帧长毫秒递增。上行 Opus 解码失败只记 WARN 日志丢弃该帧，不断连。
 
 ### 上行参数（`codec.*` 配置与设备 `hello` 协商）
 
@@ -225,6 +254,7 @@ java --enable-native-access=ALL-UNNAMED \
 | `hello` | `version`（默认 1）、`audio_params.sample_rate`（默认 16000）、`audio_params.frame_duration`（默认 60） | `DeviceEvent.Hello`：按设备采样率调整上行 Opus 解码器；回复服务端 `hello`（含 `session_id`、`transport: "websocket"`、`audio_params: {format:"opus", sample_rate:下行采样率, channels:1, frame_duration:下行帧长}`） |
 | `listen` | `state`（`start` / `detect` / `stop`）、`mode`（`auto` / `manual` / `realtime`，缺省 `auto`）、`text`（可选文本） | `DeviceEvent.Listen`：见下方三种模式说明 |
 | `abort` | `reason` | `DeviceEvent.Abort`：立即打断当前 TTS 播放与 LLM 生成，发送 `tts stop` |
+| `goodbye` | `session_id`（可选） | `DeviceEvent.Goodbye`：服务端关闭当前语音会话与 WebSocket（`CloseStatus.NORMAL`）并释放 `EngineSessionGuard` |
 | 其它 | — | `DeviceEvent.Unknown`，忽略（兼容设备端发的 `iot` 等未接入消息时不崩） |
 
 ### `listen` 三种模式的行为细节
@@ -250,3 +280,11 @@ java --enable-native-access=ALL-UNNAMED \
 - 每轮新回复 `beginResponse` 都会取消上一轮的发送器（旧发送器通过 `aborted` AtomicBoolean 立刻停止发送剩余 PCM 队列并调用 `abortAndSendTtsStopOnce()`）；
 - 一轮回复的 `tts start` 与 `tts stop` 配对（`stop` 由 `AtomicBoolean` 守卫严格只发一次）；
 - 流结束时对最后一帧不足 `downlinkFrameDurationMs` 的 PCM 补零成整帧再编码成最后一个 Opus 包发出，保证尾音不丢。
+
+### MQTT + UDP 传输桥（UDP 音频 + MQTT 控制）
+
+由于官方固件 WebSocket 通道只接受 `transport: "websocket"`，UDP 音频不能挂在 `/xiaozhi/v1/` 上。项目通过 `tela-fati-mqtt` 模块提供独立的内嵌 MQTT + UDP 网关（默认 `tela.fati.xiaozhi.mqtt.enabled=false`）：
+- 配置 `tela.fati.xiaozhi.mqtt.enabled=true` 且类路径含 `tela-fati-mqtt` 与 `tela-fati-local`（`PcmTtsEngine`）、四引擎 Bean 齐备时启动（**不要求** `tela.fati.xiaozhi.enabled=true`，两者独立可同开）；
+- 设备在 MQTT 上发 `transport: "udp"` 的 `hello` 后，服务端回复 `udp: {server, port, encryption: "aes-128-ctr", key, nonce}`，音频走 16 字节头 AES-128-CTR UDP 包，JSON 控制经 MQTT 收发；
+- 与 `/xiaozhi/v1/` 和 Realtime **共享 `EngineSessionGuard` 并发上限**，语音对话复用同一个 `XiaozhiSession` 状态机；
+- 完整配置表、UDP 帧格式、鉴权优先级与 ESP32 NVS/外部 OTA 对接字段见 **[mqtt-and-xiaozhi-transports.md](mqtt-and-xiaozhi-transports.md)**。

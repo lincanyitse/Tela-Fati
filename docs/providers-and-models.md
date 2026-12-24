@@ -127,6 +127,22 @@ export TELA_FATI_TTS_PROVIDER=qwen_ws_tts   # 或 qwen-ws-tts：Map 键含下划
   - `system` 放在请求体**顶层**（`options.system` 与历史 `role=system` 消息合并写入），`messages` 只含 `user` / `assistant` 角色。
   - 默认忽略 `thinking_delta`（语音场景只朗读正文 `text_delta`）。可通过 `extra-body` 配置官方思考/输出参数（如 `thinking` 或 `output_config`）；注意新一代模型（如 Opus 5.6 / Sonnet 5.6）强制自适应思考、不支持 `thinking: {type: "disabled"}` 和非默认 `temperature`，按需查阅 Anthropic 官方文档。
 
+#### Java `options` 工具定义与多模态透传（`OpenAiLlmEngine`）
+
+使用 `OpenAiLlmEngine.chatStream(prompt, options)`（或 Realtime `/v1/realtime` 桥接调用）时，`options` 支持以下编程式选项（核心结构不会被 `extraBody` 覆盖）：
+
+| `options` 键 | 类型与含义 |
+| --- | --- |
+| `tools` | `List<Map<String, Object>>`：OpenAI Chat Completions 嵌套工具定义（`{"type":"function","function":{"name":...,"description":...,"parameters":{...}}}`），非空时写入请求顶层 `tools`；`extraBody` 中的 `tools` 不会覆盖它 |
+| `tool_choice` | String（`"auto"`/`"none"`/`"required"`）或 Map，原样写入请求顶层 `tool_choice` |
+| `images` | `List<?>`：元素支持 `http(s)://` URL、`data:` URI、本地图片文件路径（按扩展名识别 PNG/JPEG/GIF/WebP MIME 自动读文件转 `data:` Base64）或 `byte[]`（可用 `options.imageMime` 指定 MIME，默认 `image/jpeg`）。非空时本轮 user 消息 `content` 组装为多模态 `text` + `image_url` 数组；不传 `images` 时保持纯 String `content` 不变 |
+| `messages` | 历史消息列表：`content` 支持多模态 `List` parts 原样透传；`role:"tool"`（`tool_call_id`/`content`）与 assistant 的 `tool_calls` 字段原样保留；若 `messages` 非空且 `prompt` 传 `null`，则不追加末尾 user 消息（用于工具结果已写入 `messages` 后的纯续轮） |
+
+工具调用输出事件：
+- 流式 SSE 中的 `delta.tool_calls` 按 `index` 聚合 `id`、`function.name` 与多片 `function.arguments`；在流结束（含 `finish_reason="tool_calls"`）后、`LlmDoneEvent` 之前，**按 `index` 升序为每个工具发一次完整的 `ToolCallEvent`**（`core.event.ToolCallEvent`，`EventType.TOOL_CALL`，含 `id()`/`name()`/`arguments()`/`index()`，`arguments` 为已拼接好的完整 JSON 字符串可直接 `Json.parseObject`）。
+- `ToolCallEvent` **不实现 `TextEvent`**，因此 `StreamingLlmEngine.chat()` 默认只聚合文本不会把工具参数拼进正文；工具场景请消费 `chatStream` 事件流。`LlmDoneEvent.finishReason()` 透传服务端真实 `finish_reason`（工具轮通常为 `"tool_calls"`）。
+- 本轮**仅 `OpenAiLlmEngine`** 实现了 `ToolCallEvent` 聚合发射与原生 `images` 组装；`AnthropicLlmEngine` / `OllamaLlmEngine` 未桥接 `ToolCallEvent`（其 `extraBody` 仍可透传自定义字段，但不会解析工具事件）。
+
 URL 自动补全规则（`StreamingHttpSupport.resolveEndpoint`）：去尾部 `/`；已以资源后缀（`/chat/completions`、`/messages`、`/audio/transcriptions`、`/audio/speech`）结尾原样使用；最后一段是版本段（`v1`、`v3`、`v4`、`v1beta` 等）或 `openai` 时直接拼资源后缀；否则拼版本前缀（通常为 `/v1`）后再拼资源后缀。
 
 ---
@@ -590,6 +606,7 @@ WS 事件协议客户端同样支持单次 `options` 微调：
 - **阿里云 Paraformer 异步录音文件转写（非实时）**：需公网可访问 `file_urls` 且走任务轮询（秒级~分钟级延迟），不适合 `VoicePipeline` 实时切句；请改用同步 `dashscope-asr`（`qwen3-asr-flash`）或实时 WS `dashscope-ws-asr`。
 - **本地 VAD 与本地更多模型族**：如 Ten-VAD、本地 Paraformer/Whisper/Moonshine/Parakeet 多模型族、本地 Kokoro/Matcha TTS（本地 sherpa jar 2.0.3 已包含对应配置类，后续可按需扩展 `local` 适配器；当前本地已支持 Silero VAD / AdaptiveVad、SenseVoice、Zipformer、VITS、KWS）。
 - **流式中间结果的标点恢复**：标点恢复只对 `AsrEngine.transcribe(SpeechSegment)` 完整句结果生效，不对跨句滚动的流式 partial 结果做重排。
+- **`AnthropicLlmEngine` / `OllamaLlmEngine` 的原生 `ToolCallEvent` 桥接与 Anthropic 原生图像块转换**：工具事件与 `images` 多模态组装当前在 `OpenAiLlmEngine` 落地；Anthropic/Ollama 可继续使用文本对话与各自 `extraBody`。
 - **MiniMax `/v1/t2a_v2` 等非 OpenAI/SSE 形状的私有 REST 协议**：如有 OpenAI 兼容桥接网关，可用 `type: openai-tts` / `openai-llm` 配 `base-url` 直接接入。
 
 ---

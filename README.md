@@ -66,7 +66,7 @@
 - **Spring Boot Starter 与双协议服务端**
   - 自动装配 + `@ConditionalOnMissingBean`（你的自定义 Bean 永远优先于默认实现），`tela.fati.*` 类型安全配置。
   - OpenAI Realtime 兼容端点 `/v1/realtime`（24kHz PCM 上下行，内置重采样与 MP3 TTS→PCM 归一化）。
-  - xiaozhi-esp32 端点 `/xiaozhi/v1/`（裸 Opus 二进制帧、Opus 节奏发送、manual/auto/realtime 三种模式，Edge TTS 的 MP3 输出自动解码重采样编码为 Opus 下行）。
+  - xiaozhi-esp32 端点 `/xiaozhi/v1/`（支持 **v1 裸 Opus、v2 16 字节头、v3 4 字节头**二进制帧与 `Protocol-Version`/`hello.version` 协商、Opus 节奏发送、manual/auto/realtime 三种模式，Edge TTS 的 MP3 输出自动解码重采样编码为 Opus 下行），另提供可选的内嵌 **MQTT + UDP（AES-128-CTR）** 传输桥（`tela.fati.xiaozhi.mqtt`）。
   - **摆脱 `jlayer`**：用自研 MP3 解码器 + libsoxr 重采样器封装出 `PcmTtsEngine`，Edge TTS 等 MP3 输出的 TTS 也能直接驱动 PCM/Opus 协议端点。
 
 ---
@@ -112,19 +112,20 @@ flowchart TB
 
 更详细的分层原理、模块依赖规则与状态机图见 [docs/architecture.md](docs/architecture.md)。
 
-### 模块概览（11 个 Maven 模块）
+### 模块概览（12 个 Maven 模块）
 
 | 模块 | 职责一句话 | 第三方运行时依赖 |
 | --- | --- | --- |
 | `tela-fati-bom` | 统一管理全部模块与 sherpa / JNA 版本坐标 | —（仅 BOM） |
-| `tela-fati-core` | `TelaEngine`、事件模型、PCM/WAV、麦克风/扬声器、`Flow` 工具、`SentenceSplitter`、自研 `Json` | **无** |
+| `tela-fati-core` | `TelaEngine`、事件模型（含工具调用 `ToolCallEvent`）、PCM/WAV、麦克风/扬声器、`Flow` 工具、`SentenceSplitter`、自研 `Json` | **无** |
+| `tela-fati-mqtt` | 自研纯 JDK MQTT 3.1.1 报文编解码、内嵌 Broker（认证/订阅/QoS/KeepAlive/遗嘱）与客户端 | **无** |
 | `tela-fati-vad` | `VadEngine` / `StreamingVadEngine` / `KeywordSpotter` SPI + 零模型 `AdaptiveVadEngine` | **无**（依赖 `core`） |
 | `tela-fati-asr` | `AsrEngine` / `StreamingAsrEngine` SPI | **无** |
 | `tela-fati-llm` | `LlmEngine` / `StreamingLlmEngine` SPI | **无** |
 | `tela-fati-tts` | `TtsEngine` / `StreamingTtsEngine` SPI | **无** |
 | `tela-fati-codec` | 自研 `tela_audio` JNA 绑定与加载、Opus/MP3/Speex/Ogg/重采样/预处理 Java API | `core` + `jna` |
 | `tela-fati-local` | sherpa-onnx 本地 VAD/ASR/TTS/KWS、多厂商云端与 WebSocket ASR/LLM/TTS、标点恢复、`PcmTtsEngine` | `codec` + `sherpa-onnx-jvm`（HTTP/WebSocket 用 JDK 内置 `HttpClient`/`WebSocket`，JSON 用自研 `Json`，**零厂商 SDK**） |
-| `tela-fati-spring-boot-starter` | 自动装配、`VoicePipeline` / `TelaFatiPipeline`、Realtime 与 Xiaozhi 端点 | Spring Boot、上述模块（`local` 与 `websocket` 为 optional） |
+| `tela-fati-spring-boot-starter` | 自动装配、`VoicePipeline` / `TelaFatiPipeline`、Realtime 与 Xiaozhi（WebSocket 及可选 MQTT+UDP）端点 | Spring Boot、上述模块（`local`、`mqtt` 与 `websocket` 为 optional） |
 | `tela-fati-examples` | 7 个演示 Runner 与可执行 fat jar | Spring Boot WebSocket |
 
 ---
@@ -192,7 +193,7 @@ flowchart TB
 | ASR（流式） | `SherpaStreamingAsrEngine` | `tela-fati-local` | 本地推理 | `encoder*` / `decoder*` / `tokens.txt` | sherpa 流式 Zipformer 等模型目录 |
 | 唤醒词 KWS | `SherpaKeywordSpotter` | `tela-fati-local` | 本地推理 | KWS 模型目录 + `keywords.txt` | 配合 `WakeWordGate` 做唤醒词门控 |
 | LLM | `OllamaLlmEngine` | `tela-fati-local` | 连接 Ollama 服务（本地或远端） | 不需要（Ollama 侧拉模型） | OpenAI 兼容 `/v1/chat/completions` 客户端 |
-| LLM | `OpenAiLlmEngine` | `tela-fati-local` | 在线/自建 OpenAI 兼容服务 | 不需要 | SSE 流式、支持 `cancel()` 中断读取；支持 `extraBody` 关思考参数（DeepSeek/Qwen/GLM/Kimi/火山方舟/SiliconFlow/Groq/Gemini 等预设） |
+| LLM | `OpenAiLlmEngine` | `tela-fati-local` | 在线/自建 OpenAI 兼容服务 | 不需要 | SSE 流式、`cancel()` 中断、`extraBody` 关思考；`options.tools`/`tool_choice` 工具透传与流式 `delta.tool_calls` 聚合成 `ToolCallEvent`，`options.images` 多模态图片透传 |
 | LLM | `AnthropicLlmEngine` | `tela-fati-local` | Anthropic Claude 原生 | 不需要 | `/v1/messages` 原生 SSE（`x-api-key` + `anthropic-version`），`system` 顶层合并，忽略 `thinking_delta` 只发正文 |
 | ASR | `OpenAiAsrEngine` | `tela-fati-local` | OpenAI / Groq / SiliconFlow / 自部署兼容网关 | 不需要 | `/v1/audio/transcriptions` multipart 上传内存 WAV（自研 `WavFile`），取 JSON `text` |
 | ASR | `DashScopeAsrEngine` | `tela-fati-local` | 阿里云百炼 `qwen3-asr-flash` | 不需要 | OpenAI 兼容 `input_audio` Base64 WAV Data URI 直传（无需公网 OSS），非流式或 SSE 文本流式 |
@@ -317,8 +318,9 @@ tela_audio native 已加载: version=1.0.0 path=<你的 native 目录或临时�
 
 本仓库尚未发布到 Maven Central。你可以从 GitHub Releases 获取预编译产物，或拉取源码执行 `./mvnw install` 安装到本地仓库（坐标 `io.github.lincanyitse`，版本见根 `pom.xml`）：
 
-- **GitHub Releases 预编译产物**：推送 `v*` 格式的 tag（如 `v1.0.0`）会自动触发 `release.yml`，为 `windows-x86_64` / `linux-x86_64` / `osx-x86_64` / `osx-aarch64` 四个平台分别构建内嵌 native 的 `tela-fati-codec-<tag>-<platformId>.jar` 与独立原生库 zip，以及跑过完整 `clean verify` 门禁的示例 fat jar 和 `SHA256SUMS.txt`（详见[通过 Tag 自动发布 Releases](docs/build-and-packaging.md#通过-tag-自动发布-releases)）。
-- **本地源码安装**：先执行 `scripts/build-native` 与 `scripts/install-sherpa-onnx`，再执行 `./mvnw -B clean install`。
+- **GitHub Releases 预编译产物**：推送 `v*` 格式的 tag（如 `v1.0.0`）会自动触发 `release.yml`，在 **6 个原生架构 runner**（`windows-x86_64`、`windows-aarch64`、`linux-x86_64`、`linux-aarch64`、`osx-x86_64`、`osx-aarch64`）分别编译并实跑 `test_ta`，产出 6 个原生库 zip、6 个单平台完整 codec jar `tela-fati-codec-<tag>-<platformId>.jar`、1 个**全平台合一 uber-native jar** `tela-fati-codec-<tag>-all.jar`、全平台合一示例 fat jar `tela-fati-examples-<tag>-all.jar` 和 `SHA256SUMS.txt`（发布前在隔离环境实测加载通过后上传，详见[通过 Tag 自动发布 Releases](docs/build-and-packaging.md#通过-tag-自动发布-releases)）。
+- **Maven `<classifier>` 坐标引用**：每个带平台后缀或 `-all` 的 Release codec jar 都是**完整 codec jar（含 Java 类 + 对应 native）**，下载后直接放 classpath 即可；若已发布/安装到 Maven 仓库，只需声明一条 `<classifier>all</classifier>`（全平台）或 `<classifier>linux-aarch64</classifier>` 等平台名的依赖即可，无需额外声明主 jar。
+- **本地源码安装**：先执行 `scripts/build-native` 与 `scripts/install-sherpa-onnx`，再执行 `./mvnw -B clean install`（安装当前平台主 jar）。若手头已有 6 平台原生库目录 `<dist>/<platformId>/<lib>`，执行 `bash scripts/package-native-classifiers.sh <dist> --install` 即可把 6 个平台 classifier jar 与 `all` jar 一并装进本地仓库；不加 `--install` 则只在 `tela-fati-codec/target/` 下打包并做 `jar tf` 自检且不影响默认主 jar（详见[常见分发方案](docs/build-and-packaging.md#常见分发方案含-maven-classifier-与全平台-uber-jar)）。
 
 在你的项目中通过 BOM 统一版本后引入：
 
@@ -553,7 +555,14 @@ tela:
 | `tela.fati.realtime.enabled` | boolean | `false` | 设为 `true` 且四引擎 Bean 齐备、类路径有 WebSocket 时挂载 `/v1/realtime` |
 | `tela.fati.realtime.api-key` | String | 未设置 | 非空时 Realtime 握手要求 `Authorization: Bearer <api-key>` |
 | `tela.fati.xiaozhi.enabled` | boolean | `false` | 设为 `true` 且四引擎 Bean 齐备时挂载 `/xiaozhi/v1/` |
-| `tela.fati.xiaozhi.api-key` | String | 未设置 | 非空时 Xiaozhi 握手要求 `Authorization: Bearer <api-key>` |
+| `tela.fati.xiaozhi.api-key` | String | 未设置 | 非空时 Xiaozhi WebSocket 握手要求 `Authorization: Bearer <api-key>` |
+| `tela.fati.xiaozhi.mqtt.enabled` | boolean | `false` | 开启内嵌 MQTT + UDP 传输桥（独立于 `xiaozhi.enabled`，需类路径含 `tela-fati-mqtt` 与 `tela-fati-local` 且四引擎齐备，与 WS 共享会话并发上限） |
+| `tela.fati.xiaozhi.mqtt.bind-address` | String | `0.0.0.0` | MQTT TCP 与 UDP Socket 共同绑定地址 |
+| `tela.fati.xiaozhi.mqtt.port` | int | `1883` | MQTT 3.1.1 TCP 监听端口（`0` 为随机端口） |
+| `tela.fati.xiaozhi.mqtt.udp-port` | int | `8884` | UDP 音频监听端口（`0` 为随机端口） |
+| `tela.fati.xiaozhi.mqtt.public-host` | String | 未设置 | 下发给设备的 `udp.server`；公网/NAT 部署建议显式配置，留空自动取该 MQTT 连接的服务端本地地址 |
+| `tela.fati.xiaozhi.mqtt.username` / `.password` | String | 未设置 | 静态 MQTT 凭据（任一非空即强制常量时间比对校验；自定义 `MqttAuthenticator` Bean 优先于静态配置） |
+| `tela.fati.xiaozhi.mqtt.reply-topic` | String | 未设置 | 下行 JSON 的 MQTT PUBLISH topic 模板（支持 `{clientId}`、`{mac}`），默认 `devices/p2p/<mac下划线>` |
 | `tela.fati.wake-word.model-dir` | String | 未设置 | 唤醒词 KWS 模型目录（属性预留；也可自行声明 `WakeWordGate` / `KeywordSpotter` Bean） |
 | `tela.fati.wake-word.keywords-file` | String | 未设置 | 自定义关键词列表文件路径 |
 | `tela.fati.wake-word.session-timeout-seconds` | int | `30` | `WakeWordGate` 会话无活动超时秒数 |
@@ -635,8 +644,9 @@ tela:
 
 连接地址：`ws://<host>:8080/v1/realtime`（启用 `tela.fati.realtime.enabled=true` + Web 环境 + 四引擎 Bean）。
 
-- **上行**：JSON 文本帧 `{"type":"input_audio_buffer.append","audio":"<base64(24kHz mono PCM16)>"}`，服务端自动重采样到 16k 送 VAD/ASR。也可发 `session.update`（设置 `session.instructions` 系统提示词）与 `response.cancel`（取消当前回复）。
-- **下行**：JSON 事件流：`session.created` → `input_audio_buffer.speech_started` / `speech_stopped` → `conversation.item.input_audio_transcription.completed` → `response.created` → 多个 `response.audio.delta`（24kHz mono PCM16 的 base64）→ `response.done`（`status` 为 `completed` 或 `cancelled`）。用户插话（barge-in）时旧回复会自动以 `cancelled` 结束，新的语音段继续驱动新一轮回复。
+- **上行**：JSON 文本帧 `input_audio_buffer.append`（Base64 24kHz mono PCM16，重采样到 16k 送 VAD/ASR）。除 `session.update` 外，还支持 `input_audio_buffer.commit`（手动提交识别）、`input_audio_buffer.clear`、`response.create`（主动触发回复，可单次覆盖 `instructions`/`tools`/`tool_choice`）、`conversation.item.create`（文本消息与 `function_call_output`）与 `response.cancel`（真取消 LLM/TTS 并严格只发一次 `cancelled`）。
+- **turn_detection 双模式**：默认（不传 `turn_detection`）保持 `server_vad` 自动 VAD 切句回答与 barge-in；传 `session.audio.input.turn_detection: null`（GA）或 `session.turn_detection: null`（beta）切到按键说话手动模式（append 攒缓冲 -> commit 识别 -> response.create 回复），随时可改回 `{type:"server_vad"}`。
+- **下行**：`session.created` → `input_audio_buffer.speech_started`/`speech_stopped`（手动模式无此自动事件）→ `input_audio_buffer.committed`/`conversation.item.input_audio_transcription.completed` → `response.created` → 多个 `response.output_audio.delta`（24kHz mono PCM16 base64）→ `response.done`（`status` 为 `completed`/`cancelled`/`failed`）。配置 `session.tools`（Realtime 扁平工具定义自动转嵌套）后，模型调用工具时下发官方 `response.function_call_arguments.delta`/`.done` 与 `response.output_item.added`/`.done` 事件并在 `response.done.response.output` 携带 `function_call` 项（工具闭环依赖底层 LLM 发出 `ToolCallEvent`，当前 `OpenAiLlmEngine` 支持）。
 - **鉴权**：设置 `tela.fati.realtime.api-key` 后，客户端握手需带 `Authorization: Bearer <api-key>`。
 - **TTS 兼容**：即使 `tts.provider=edge`（输出 MP3），服务端也会自动经 `PcmTtsEngine` 转成 24kHz PCM16 发送。
 
@@ -662,9 +672,11 @@ java --enable-native-access=ALL-UNNAMED \
 
 ## xiaozhi-esp32 服务端
 
-连接地址：`ws://<host>:8080/xiaozhi/v1/`（**注意末尾斜杠 `/`**）。协议版本 **v1**：文本帧为 JSON，二进制帧为**裸 Opus 压缩包**（无自定义二进制头）。
+连接地址：`ws://<host>:8080/xiaozhi/v1/`（**注意末尾斜杠 `/`**）。支持协议版本 **v1 / v2 / v3**：文本帧为 JSON，二进制帧按版本分别为 **v1 裸 Opus**、**v2 16 字节大端头（含 timestamp）**、**v3 4 字节头**。此外可开启独立的 **MQTT + UDP** 传输桥。
 
-- **设备端配置**：OTA / 后台把 WebSocket 服务器地址设为 `ws://<你的IP>:8080/xiaozhi/v1/`，协议版本选 v1；若服务端配置了 `tela.fati.xiaozhi.api-key`，固件请求头填 `Authorization: Bearer <相同值>`。
+- **设备端配置**：OTA / 后台把 WebSocket 服务器地址设为 `ws://<你的IP>:8080/xiaozhi/v1/`。协议版本协商：显式 `hello.version`（1/2/3）优先，否则看握手头 `Protocol-Version`，默认 1；服务端 `hello` 固定回 `transport: "websocket"`（v2/v3 附带 `version`）。若配置了 `tela.fati.xiaozhi.api-key`，固件请求头填 `Authorization: Bearer <相同值>`。
+- **二进制帧容错**：v2/v3 帧长过短、长度字段越界或未知 type 宽容忽略不断连；`type=1`（JSON）二进制负载按文本 JSON 同样处理；支持设备发 `goodbye` 关闭会话。
+- **MQTT + UDP 传输桥（可选）**：设 `tela.fati.xiaozhi.mqtt.enabled=true`（需依赖 `tela-fati-mqtt`）即在本机内嵌 MQTT 3.1.1 Broker（默认 1883）与 UDP 音频端口（默认 8884）上提供官方固件 `transport:"udp"` 模式的 AES-128-CTR 加密 UDP 音频 + MQTT 控制通道，与 WebSocket 端点独立可同开、共享引擎与会话并发上限。详细配置与 ESP32 NVS/外部 OTA 参数见 [mqtt-and-xiaozhi-transports.md](docs/mqtt-and-xiaozhi-transports.md)。
 - **三种 `listen` 模式**：
   - `manual`：按键/手动模式，`listen start` 到 `listen stop` 之间缓存语音，停止后一次 ASR → LLM → TTS；
   - `auto`：服务端 VAD 自动切句模式，VAD 判定说完一句即触发一轮回复；
@@ -758,7 +770,7 @@ TelaFati/
 │   ├── jvm.config                 # Maven 自身 JVM 的 compiler 模块开放与 native-access 参数
 │   └── wrapper/                   # Maven 3.9.16 only-script wrapper 配置
 ├── .github/
-│   ├── workflows/                 # build.yml（三平台门禁）与 release.yml（v* tag 自动构建四平台产物并发布 GitHub Release）
+│   ├── workflows/                 # build.yml（三平台门禁）与 release.yml（v* tag 在 6 个原生 runner 构建全平台产物并发布 GitHub Release）
 │   ├── ISSUE_TEMPLATE/            # bug_report.yml / feature_request.yml / config.yml
 │   └── pull_request_template.md
 ├── config/checkstyle/             # Checkstyle 规则集与精确豁免配置
@@ -772,9 +784,11 @@ TelaFati/
 ├── scripts/
 │   ├── build-native.sh / .ps1     # 编译 tela_audio 并运行 test_ta（自动探测 w64devkit）
 │   ├── install-sherpa-onnx.sh / .ps1 # 安装官方 sherpa-onnx 2.0.3 jar 到本地 Maven 仓库
-│   └── check-docs.sh              # 文档链接、H1、换行、命名规范自检（CI 门禁）
+│   ├── check-docs.sh              # 文档链接、H1、换行、命名规范自检（CI 门禁）
+│   └── package-native-classifiers.sh # 由 6 平台原生库目录打包并自检 6 个 classifier jar 与 all jar
 ├── tela-fati-bom/                 # Maven BOM
-├── tela-fati-core/                # 基础模型、PCM/WAV、Flow、分句器、自研 Json
+├── tela-fati-core/                # 基础模型、事件（含 ToolCallEvent）、PCM/WAV、Flow、分句器、自研 Json
+├── tela-fati-mqtt/                # 纯 JDK MQTT 3.1.1 编解码、内嵌 Broker 与客户端（零第三方依赖）
 ├── tela-fati-vad/                 # VAD SPI + AdaptiveVadEngine
 ├── tela-fati-asr/ / tela-fati-llm/ / tela-fati-tts/  # 纯 SPI 接口模块
 ├── tela-fati-codec/               # JNA Direct Mapping、编解码/重采样/预处理/Ogg 封装
@@ -824,11 +838,12 @@ GitHub 打开 [`docs/`](docs/README.md) 目录会自动渲染索引页。
 | 入口 / 专题 | 内容 |
 | --- | --- |
 | **[docs/README.md](docs/README.md)** | **文档中心索引 + 文档编写规范 + 代码—文档同步矩阵 + 自动门禁说明** |
-| [docs/architecture.md](docs/architecture.md) | 总体架构 Mermaid 图、11 模块职责与依赖边界、C wrapper 目录与符号隐藏、事件模型、全双工打断状态机、自动装配矩阵 |
+| [docs/architecture.md](docs/architecture.md) | 总体架构 Mermaid 图、12 模块职责与依赖边界、C wrapper 目录与符号隐藏、事件模型、全双工打断状态机、自动装配矩阵 |
 | [docs/native-codec-api.md](docs/native-codec-api.md) | C ABI 全参考：31 个 `ta_*` 函数、全部 `TA_PARAM_*` ID 与默认值/动态可调性、错误码、句柄状态机、PLC/FEC/MP3 FIFO 行为、ABI 版本规则与新增 codec 指南 |
 | [docs/codec-and-audio.md](docs/codec-and-audio.md) | Java `codec` 包逐个类的使用指南：Opus/MP3/Speex/重采样/预处理/Ogg/WAV 的代码示例、参数语义、线程安全与常见坑 |
 | [docs/voice-pipeline-and-protocols.md](docs/voice-pipeline-and-protocols.md) | SPI 契约、本地/云端引擎实现对照、`SentenceSplitter` 规则、`VoicePipeline` 打断保证、`WakeWordGate`、Realtime 与 Xiaozhi 协议字段/事件完整映射 |
-| [docs/providers-and-models.md](docs/providers-and-models.md) | 多供应商与模型全指南：LLM/ASR/TTS `type` 与预设总表、Qwen/CosyVoice/Paraformer WebSocket 协议、阿里/火山 HTTP SSE、Claude 原生、Map 注册表防错、标点恢复与完整 YAML 模板 |
+| [docs/mqtt-and-xiaozhi-transports.md](docs/mqtt-and-xiaozhi-transports.md) | `tela-fati-mqtt` 纯 JDK MQTT 3.1.1 Broker/Client 用法、xiaozhi MQTT+UDP（AES-128-CTR）桥配置与帧格式、ESP32 NVS 与外部 OTA 参数对接 |
+| [docs/providers-and-models.md](docs/providers-and-models.md) | 多供应商与模型全指南：LLM/ASR/TTS `type` 与预设总表、OpenAI `options` 工具与多模态透传、Qwen/CosyVoice/Paraformer WebSocket 协议、阿里/火山 HTTP SSE、Claude 原生、Map 注册表防错、标点恢复与完整 YAML 模板 |
 | [docs/build-and-packaging.md](docs/build-and-packaging.md) | 工具链准备、`deps.env` + `deps.sha256` 供应链升级流程、CMake 选项、JAR native 打包 profile、`NativeAudio` 五步加载流程图、多平台分发与构建排障表 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献流程、分支与 Conventional Commits 规范、Spotless/Checkstyle 工作流、C ABI 检查清单、PR 自检项 |
 | [CLAUDE.md](CLAUDE.md) | 面向 AI 助手（Claude Code 等）与深度贡献者的仓库手册：模块依赖铁律、C ABI 铁律、历史踩坑防回退清单、测试铁律、禁止事项 |
@@ -948,9 +963,9 @@ Edge TTS 是微软在线 WebSocket 服务，需要能访问微软外网端点（
 以下是尚未完成或计划后续迭代的增强项（不代表当前版本已具备）：
 
 - [ ] **原生层扩展封装**：WebRTC AEC 回声消除（或 SpeexDSP AEC 调优封装）与更丰富的噪声抑制参数；FLAC 无损编解码 C wrapper 评估；`OggOpusWriter` 支持 RTP/Opus 带内冗余打包封装辅助。
-- [ ] **Native 全平台分发产物**：发布 Maven 分类器（classifier）原生产物包（`-windows-x86_64`、`-linux-x86_64`、`-osx-aarch64` 等）以及全平台合一 `tela-fati-codec` uber-native jar，并在 CI 自动产出交叉编译附件。
-- [ ] **Sherpa / 协议增强**：xiaozhi-esp32 v2 / v3 带协议头二进制帧与 UDP 传输支持；OpenAI Realtime 完整 `response.create` 主动触发回复、`input_audio_buffer.commit` 手动提交与工具调用（function calling）事件；LLM `options` 增加多模态/工具定义透传。
-- [ ] **本地模型族与高级 WS 协议扩展**：本地 Ten-VAD、本地 Paraformer/Whisper 多模型族与本地 Kokoro/Matcha TTS 适配（sherpa jar 已内置配置类）；火山豆包私有二进制 WS（双向流式 TTS/ASR）与讯飞 HMAC WS；阿里云 Paraformer 异步 OSS 文件转写（需文件 URL 与任务轮询）；xiaozhi-esp32 v2 / v3 带协议头二进制帧与 UDP 传输支持；OpenAI Realtime 完整 `response.create` 主动触发回复与工具调用（function calling）事件。
+- [x] **Native 全平台分发产物**（已完成）：Maven 平台分类器（classifier）完整 codec 包（`windows-x86_64` 等 6 个平台）与全平台合一 `tela-fati-codec` `classifier=all` uber-native jar，一键打包自检脚本 `scripts/package-native-classifiers.sh`，以及 CI 在 6 个原生架构 runner（含 ARM64 runner 与 Windows MSVC ARM64）原生编译运行 `test_ta` 并自动产出 Releases 附件与隔离加载冒烟自检。
+- [x] **协议增强与 MQTT 模块**（已完成）：xiaozhi-esp32 WS v2/v3 带协议头二进制帧与 `Protocol-Version`/`hello.version` 协商；MQTT 重写到独立纯 JDK 模块 `tela-fati-mqtt`（3.1.1 编解码 + Broker + Client）并提供 xiaozhi MQTT + UDP（AES-128-CTR）传输桥；OpenAI Realtime 支持 `input_audio_buffer.commit`/`clear` 手动提交、`response.create` 主动触发回复、`turn_detection` 手动/VAD 切换与 function calling 事件闭环；LLM `options` 增加工具定义与多模态图片透传及 `ToolCallEvent`。
+- [ ] **本地模型族与高级 WS/UDP 协议扩展**：本地 Ten-VAD、本地 Paraformer/Whisper 多模型族与本地 Kokoro/Matcha TTS 适配（sherpa jar 已内置配置类）；火山豆包私有二进制 WS（双向流式 TTS/ASR）与讯飞 HMAC WS；阿里云 Paraformer 异步 OSS 文件转写（需文件 URL 与任务轮询）；MQTT `udp_probe` HMAC 探活与 OTA HTTP 服务端点；`AnthropicLlmEngine`/`OllamaLlmEngine` 原生 `ToolCallEvent` 桥接。
 - [x] **云端引擎生态与 Map 注册表**（已完成）：`tela.fati.providers` Map 动态注册表、`ProviderSpec` 键名归一化与 `strict-keys` 校验；OpenAI 兼容 LLM 多厂商预设与 `extraBody`、Claude 原生 `/v1/messages`；OpenAI 兼容 `/audio/transcriptions` ASR、百炼 `qwen3-asr-flash`、千问/Paraformer WebSocket ASR；OpenAI 兼容 `/audio/speech`、百炼 HTTP SSE 与千问/CosyVoice WebSocket TTS、火山豆包 V3 HTTP SSE TTS；CT-Transformer 标点恢复后处理。
 - [ ] **发布到 Maven Central**：通过 Sonatype Central Portal 发布正式 `1.0.0` 版本（含 GPG 签名、Javadoc jar、Sources jar 与规范的 SCM/License 元数据），让使用者免本地构建直接 Maven 拉取。
 

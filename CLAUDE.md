@@ -29,13 +29,16 @@ bash scripts/install-sherpa-onnx.sh auto
 # 3. 格式化（改完 Java / pom.xml 必跑）
 ./mvnw -B -ntp spotless:apply
 
-# 4. 提交前完整门禁（含 release 21 编译、48+ JUnit 测试、Spotless check、Checkstyle check）
+# 4. 提交前完整门禁（含 release 21 编译、130+ JUnit 测试、Spotless check、Checkstyle check）
 export JAVA_HOME='C:\tools\jdk-25'   # 本机示例
 ./mvnw -B clean verify
 
 # 5. 单独跑某个模块测试 / 文档检查
 ./mvnw -B -pl tela-fati-codec -am test
 bash scripts/check-docs.sh
+
+# 5b. 由 6 平台原生库目录打包并自检 6 个平台 classifier jar + all jar（加 --install 装进本地仓库）
+bash scripts/package-native-classifiers.sh <dist目录> [--install]
 
 # 6. 零模型零网络编解码演示（需 native 已构建或 codec jar 内嵌 native）
 java --enable-native-access=ALL-UNNAMED \
@@ -45,7 +48,7 @@ java --enable-native-access=ALL-UNNAMED \
 
 日常迭代用 `./mvnw test` 保持快速；**交付或提交前必须 `./mvnw clean verify` 全绿**。仅跑 `mvn test` 不会触发 Spotless/Checkstyle。
 
-CI 发布：`.github/workflows/build.yml` 在 `main` 的 push/PR 跑三平台门禁；`.github/workflows/release.yml` 在推送 `v*` tag（或手动填已有 tag `workflow_dispatch`）时构建 4 个平台（`windows-x86_64`、`linux-x86_64`、`osx-aarch64`、`osx-x86_64`）的原生 zip 与内嵌 native 的 codec jar，再跑全量 `clean verify` 后用 `gh release create --verify-tag` 发布到 GitHub Releases（带 `-` 的 tag 自动标 prerelease，不覆盖已存在 Release）。详见 `docs/build-and-packaging.md`「通过 Tag 自动发布 Releases」。
+CI 发布：`.github/workflows/build.yml` 在 `main` 的 push/PR 跑三平台门禁；`.github/workflows/release.yml` 在推送 `v*` tag（或手动填已有 tag `workflow_dispatch`）时在 **6 个原生架构 runner**（含 `ubuntu-24.04-arm`、`windows-11-arm`）原生编译并运行 `test_ta` 产出原生 zip 与 `<platformId>/<lib>`，再在 `ubuntu-latest` 跑全量 `clean verify` 后由 `scripts/package-native-classifiers.sh` 打 6 个平台 classifier jar 与 `all` uber jar，组装全平台 `-all` 示例 fat jar，**隔离实测加载冒烟通过后**用 `gh release create --verify-tag` 发布（带 `-` 的 tag 自动标 prerelease，不覆盖已存在 Release；日常 `build.yml` 仍为 3 平台省分钟）。详见 `docs/build-and-packaging.md`「通过 Tag 自动发布 Releases」。
 
 ## 目录职责与模块依赖边界
 
@@ -54,9 +57,10 @@ native/                       自研 C wrapper：include/tela_audio.h 是唯一 
 deps.env                      第三方 C 依赖版本唯一数据源（CMake 读取，禁止在 CMake 中另写硬编码版本号）
 native/cmake/deps.sha256      第三方归档 SHA256 强制白名单（缓存与下载都校验）
 config/checkstyle/            Checkstyle 规则与精确豁免清单（suppressions.xml）
-scripts/                      build-native(.sh/.ps1)、install-sherpa-onnx(.sh/.ps1)、check-docs.sh
+scripts/                      build-native(.sh/.ps1，PS1 支持 -Arch)、install-sherpa-onnx(.sh/.ps1)、package-native-classifiers.sh、check-docs.sh
 tela-fati-bom/                依赖坐标统一管理（含 sherpa 各平台 native jar 坐标）
-tela-fati-core/               引擎基接口 TelaEngine、事件模型、PCM/WAV、麦克风/扬声器、Flow 工具、SentenceSplitter、Json
+tela-fati-core/               引擎基接口 TelaEngine、事件模型（含 ToolCallEvent）、PCM/WAV、麦克风/扬声器、Flow 工具、SentenceSplitter、Json
+tela-fati-mqtt/               自研纯 JDK MQTT 3.1.1 编解码（mqtt.codec）+ 内嵌 Broker（mqtt.broker）+ 客户端（mqtt.client）
 tela-fati-vad/                VadEngine / StreamingVadEngine / KeywordSpotter SPI、内置零模型 AdaptiveVadEngine
 tela-fati-asr/                AsrEngine / StreamingAsrEngine SPI（纯接口）
 tela-fati-llm/                LlmEngine / StreamingLlmEngine SPI（纯接口）
@@ -68,10 +72,10 @@ tela-fati-examples/           7 个 CommandLineRunner 演示与 Spring Boot fat 
 ```
 
 **依赖铁律**：
-- `core`、`vad`、`asr`、`llm`、`tts`：**零第三方运行时依赖**（测试依赖仅 JUnit；不允许引 Spring、Jackson、JNA）。
+- `core`、`vad`、`asr`、`llm`、`tts`、`mqtt`：**零第三方运行时依赖**（测试依赖仅 JUnit；不允许引 Spring、Jackson、JNA；`mqtt` 不引 Netty/Lombok/slf4j，日志用 `System.Logger`，只做 MQTT 3.1.1 level 4）。
 - `codec`：仅依赖 `core` + `net.java.dev.jna:jna`。
 - `local`：依赖 SPI + `codec` + `sherpa-onnx-jvm`（及按 OS profile 引入的 sherpa native jar）；HTTP 一律用 JDK `java.net.http.HttpClient`（SSE 用 `BodyHandlers.ofInputStream`），**不引第三方 HTTP 客户端，不引 Jackson**。JSON 用 `Json`。
-- `starter`：依赖 Spring Boot starter（`spring-boot-starter-websocket` 可传递 `webmvc`），`local` 为 optional（通过 `@ConditionalOnClass` 保护条件装配）。协议 JSON 仍走自研 `Json`。
+- `starter`：依赖 Spring Boot starter（`spring-boot-starter-websocket` 可传递 `webmvc`），`local` 与 `mqtt` 为 optional（通过 `@ConditionalOnClass(name = ...)` 字符串保护条件装配；涉及 optional 模块的 `@Bean` 返回 Spring 接口类型如 `SmartLifecycle`，配置类字段/构造器/`@Bean` 方法签名零 optional 类型）。协议 JSON 仍走自研 `Json`。
 - 响应式统一用 JDK `java.util.concurrent.Flow.Publisher`（不用 Reactor/RxJava），工具类 `FlowPublishers` / `FlowCollectors`。
 
 ## C ABI 与 JNA 铁律（改 native 必看）
@@ -90,6 +94,7 @@ tela-fati-examples/           7 个 CommandLineRunner 演示与 Spring Boot fat 
 - **LAME 单声道编码**：单声道必须调用 `lame_encode_buffer(gfp, pcm, NULL, perChSamples, out, outCap)`，**禁止**对单声道调用 `lame_encode_buffer_interleaved`（它硬编码交错步长 2，会把单声道读成交错立体声导致音调翻倍，参考实现 `audio-codec-api` 也有此 bug）。关闭 LAME 自动 ID3/VBR tag（`write_id3tag_automatic=0`、`bWriteVbrTag=0`）。
 - **minimp3 小块喂入**：不能直接裸循环调 `mp3dec_decode_frame` 喂任意小切片（lookahead 不足时 `mp3d_find_frame` 返回消耗全部字节导致丢帧）。必须保留自研 `l3_frame_bytes()` + `mp3_dec_pump()` 的“完整帧才解码”逻辑，半帧留在 `TaByteFifo`。
 - **Speex 宏前缀**：`speex_resampler.h` 要求 `RANDOM_PREFIX=tela_sp`；SpeexDSP 用 `USE_SMALLFT`；MSVC 用 `USE_ALLOCA`，GCC 用 `VAR_ARRAYS`。`ta_util.c` TLS 用 `__thread`（MinGW 对 `static __declspec(thread)` 有告警）。
+- **Windows ARM64 与 MSVC 链接**：Windows ARM64 原生库必须用 MSVC（`Visual Studio 17 2022 -A ARM64`，`build-native.ps1 -Arch ARM64`）而非 w64devkit（MinGW 三元组为 x86_64 只能产 x64 DLL）；GNU 链接参数（如 `-Wl,--exclude-libs,ALL`）在 `CMakeLists.txt` 中必须包在 `if(MINGW)` 下不能写 `if(WIN32)`。
 - **CMake 4.x 兼容**：不要删掉 `ThirdParty.cmake` 中的 `CMAKE_POLICY_VERSION_MINIMUM=3.5` 与 MinGW 编译器探测绕过参数（`scripts/build-native` 已传 `-DCMAKE_C_COMPILER_WORKS=TRUE -DCMAKE_C_COMPILER_ID=GNU`）。soxr 必须用追加（APPEND）方式把其 `cmake/Modules` 加入 `CMAKE_MODULE_PATH`，不能覆盖。
 
 ## Native 加载与平台标识规范
@@ -103,13 +108,15 @@ tela-fati-examples/           7 个 CommandLineRunner 演示与 Spring Boot fat 
 
 ## 语音流水线与协议约定
 
-- `TelaFatiPipeline`：LLM 流式文本 -> `SentenceSplitter` 分句 -> TTS 合成 -> `Flow.Publisher<byte[]>`。`SentenceSplitter` 负责中文/英文句末切分、小数点保护、闭引号归属、`hasSpeakableChar` 过滤（不得输出纯标点句子）、超长软切。修改分句规则必须同步更新 `SentenceSplitterTest`。
+- `TelaFatiPipeline`：LLM 流式文本 -> `SentenceSplitter` 分句（共享实现 `SentenceSpeech`）-> TTS 合成 -> `Flow.Publisher<byte[]>`；`speakEvents(llmEvents, ttsOptions, eventListener)` 额外把 `ToolCallEvent` 等非文本事件透传给监听器供协议端点使用。`SentenceSplitter` 负责中文/英文句末切分、小数点保护、闭引号归属、`hasSpeakableChar` 过滤（不得输出纯标点句子）、超长软切。修改分句规则必须同步更新 `SentenceSplitterTest`。
 - `VoicePipeline` 全双工：`listenAndRespond(publisher, Callbacks)` 中 ASR/LLM/TTS 在专用工作线程执行，不阻塞 VAD 输入线程；`SPEECH_START` 触发打断并递增 `DuplexSession` 代际 token（generation），旧代际迟到的音频与回调一律丢弃；`onResponseEnd` 每次回答**严格只触发一次**。
 - `WakeWordGate`：只在 realtime（唤醒门控）模式拦截未命中关键词的音频；`conversing=true` 时抑制回待唤醒超时；关闭必须幂等并调用 `KeywordSpotter.close()`。
 - 协议端点：
-  - OpenAI Realtime：`/v1/realtime`，`tela.fati.realtime.enabled=true` 且 VAD/ASR/LLM/TTS 四 bean 齐备。上行 `input_audio_buffer.append`（Base64 PCM16，按 24kHz 协议采样率经 `AudioResampler` 转到 VAD 16kHz），下行 `response.audio.delta`（24kHz PCM16 base64）。鉴权头必须为 `Authorization: Bearer <api-key>`（配置 `apiKey` 非空时启用）。
-  - xiaozhi-esp32：`/xiaozhi/v1/`（带尾斜杠），`tela.fati.xiaozhi.enabled=true` 且四引擎齐备。文本帧走 `XiaozhiProtocol`（`hello`/`listen`/`abort`），二进制帧为 **v1 裸 Opus 包**（无自定义二进制头），下行默认 24kHz / 60ms Opus 帧，由专用发送线程按 `pacing-ms`（默认 55ms）节流下发。TTS 输出非 PCM 或采样率不符时统一由 `PcmTtsEngine`（自研 MP3 解码 + 重采样）归一化为 PCM 再编码 Opus。
-  - 引擎会话并发上限：`EngineSessionGuard` 信号量，默认 `tela.fati.max-sessions=1`（realtime 与 xiaozhi 共享同一个 guard bean）。未知/损坏 JSON 协议消息宽容忽略或返回 `Unknown`，不抛异常断连。
+  - OpenAI Realtime：`/v1/realtime`，`tela.fati.realtime.enabled=true` 且四引擎齐备。音频固定 24kHz PCM16（上行经 `AudioResampler` 转 16kHz），下行事件为 **`response.output_audio.delta`**（不要写成旧 beta 名 `response.audio.delta`）。默认 `server_vad` 走常驻 `VoicePipeline` 自动切句；支持 `turn_detection`（GA `session.audio.input.turn_detection` 与 beta `session.turn_detection` 双路径，区分显式 null 与未提供键）切手动模式、`input_audio_buffer.commit`/`clear`、`response.create`（与 commit 共用串行 `requestExecutor` 队列保证先识别后快照上下文）、`conversation.item.create`（`message`/`function_call_output`）、`tools`（Realtime 扁平自动转 Chat Completions 嵌套，工具结果与 assistant `tool_calls` 入上下文）与 function calling 事件；`response.cancel` 立即在调用线程取消并靠 `completeResponseLocked` 原子认领保证每次回答 `response.done` **严格一次**。鉴权 `Authorization: Bearer <api-key>`。
+  - 工具事件 `ToolCallEvent`（`EventType.TOOL_CALL`，不实现 `TextEvent`）：当前由 `OpenAiLlmEngine` 聚合 `delta.tool_calls` 后一次性发出，`options` 支持 `tools`/`tool_choice`/`images` 与 `prompt=null` 纯上下文续轮；`AnthropicLlmEngine`/`OllamaLlmEngine` 未接 `ToolCallEvent`。
+  - xiaozhi-esp32 WS：`/xiaozhi/v1/`（带尾斜杠），`tela.fati.xiaozhi.enabled=true` 且四引擎齐备。文本帧走 `XiaozhiProtocol`（`hello`/`listen`/`abort`/`goodbye`），二进制帧经 `XiaozhiBinaryCodec` 支持 **v1 裸 Opus、v2（16B 大端头含 timestamp，兼容前 8 字节为 0 的网关帧、不死磕头内 version）与 v3（4B 头）**，协商按显式 `hello.version` > `Protocol-Version` 头 > 默认 1；畸形短帧/长度越界宽容忽略不断连。下行默认 24kHz / 60ms Opus 帧按 `pacing-ms` 节流。语音状态机统一在包级 `XiaozhiSession`，由 WS 适配器与 MQTT+UDP 网关共用。
+  - xiaozhi MQTT+UDP 桥：`tela.fati.xiaozhi.mqtt.enabled=true`（默认 false，独立于 WS 开关）且四引擎齐备、类路径存在 `tela-fati-mqtt` 与 `tela-fati-local`（`PcmTtsEngine`，经 `name` 字符串条件守卫）时由 `XiaozhiMqttGateway` 启动内嵌 MQTT Broker（3.1.1）与 UDP 通道。官方固件 WS 通道不接受 `transport:"udp"`，UDP 只能在 MQTT+UDP 下用：16B 明文头（首字节 `0x01`、bytes 4..7 `ssrc`）兼作 AES-128-CTR IV，每包独立初始化 Cipher，序列号无符号去重，`nonce` 首字节 `0x01` 且携带 `ssrc` 供服务端路由；未学到设备回程地址前不发 UDP 音频；下行 JSON 直发 PUBLISH 到该设备 MQTT socket 的 `replyTopic`；收到 `goodbye` 关闭会话且**不回发 goodbye**（防乒乓），MQTT TCP 断开同样清理并释放 guard。
+  - 引擎会话并发上限：`EngineSessionGuard` 信号量，默认 `tela.fati.max-sessions=1`（Realtime、xiaozhi WS、xiaozhi MQTT+UDP 共享同一个 guard bean）。未知/损坏协议消息宽容忽略、回 Unknown 或 error 事件，不抛异常断连；`response.done` 与 xiaozhi `tts stop` 单次配对严格一次。
 
 ## 多供应商 Map 注册表与云端/WebSocket 引擎铁律
 

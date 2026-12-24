@@ -6,6 +6,15 @@
 
 ### 新增（Added）
 
+- **新增第 12 个模块 `tela-fati-mqtt`（纯 JDK MQTT 3.1.1，零第三方运行时依赖）**：自研 MQTT 3.1.1（level 4）线报文编解码 `MqttPacketCodec`（严格校验 flags/QoS/UTF-8/packetId、1~4 字节 Remaining Length、流式半包粘包处理，非 level 4 回 `CONNACK` code 1）、`MqttTopics` 规范通配匹配；内嵌 Broker `MqttServer`（虚拟线程、单连接写锁、`MqttAuthenticator` 扩展、同 clientId 原子接管与身份安全清理、`SUBACK`/`UNSUBACK` 等长保序、投递 QoS 取 min 与每连接独立 packetId、QoS 0/1/2 确认状态机、KeepAlive 1.5 倍超时、遗嘱 Will、`MqttSession.publish` 直发能力）与 `MqttClient`（QoS 0/1/2、唯一 packetId 关联 ACK、心跳、可选 TLS `SSLSocketFactory` 与可选指数退避自动重连，密码脱敏）。分层思想参考作者自有项目 JavIoT Nexus（`iot-nexus`），网络与编解码为纯 JDK 重写并修正旧实现多处 MQTT 3.1.1 细节缺陷。
+- **xiaozhi-esp32 多传输支持**：
+  - `/xiaozhi/v1/` 支持 **v1/v2/v3** 二进制帧（新增 `XiaozhiBinaryCodec`）：按 `hello.version`（显式键）/ `Protocol-Version` 握手头协商，v2 16B 大端头与 v3 4B 头编解码，兼容前 8 字节全 0 的官方网关 v2 帧，`type=1` 二进制 JSON 帧解析，畸形帧宽容忽略不断连；支持 `goodbye` 关闭会话；语音状态机抽取为传输无关 `XiaozhiSession` 供 WS 与 MQTT 复用。
+  - 新增可选 **MQTT + UDP 传输桥**（`XiaozhiMqttAutoConfiguration` / `XiaozhiMqttGateway` / `XiaozhiUdpCodec`）：`tela.fati.xiaozhi.mqtt.enabled=true`（默认 false，独立于 WS 开关）时启动内嵌 MQTT Broker 与 UDP 端口，按官方 16B 头 AES-128-CTR（每包 IV=包头）与 `ssrc` 路由收发加密 Opus 音频，MQTT 控制 JSON 直发设备 `replyTopic`；支持静态凭据常量时间校验（`tela.fati.xiaozhi.mqtt.username/password`）或自定义 `MqttAuthenticator` Bean；`goodbye` 防乒乓不回包、TCP 断开自动清理；与 WS/Realtime 共享 `EngineSessionGuard`。optional `mqtt` 缺席时 `@ConditionalOnClass(name=...)` 与 `SmartLifecycle` 返回接口保证类加载安全。
+- **OpenAI Realtime 协议增强**：新增 `input_audio_buffer.commit`/`input_audio_buffer.clear`（回 `committed`/`cleared`）、`response.create`（主动回复，支持 `response.instructions/tools/tool_choice/input` 单次覆盖）、`conversation.item.create`（`message`/`function_call_output` 等，回 `conversation.item.added` 与 `done`）、`session.update` `turn_detection` GA（`audio.input.turn_detection`）与 beta 双路径切换（显式 `null` 手动模式 / `server_vad` 自动 VAD）及 `tools`/`tool_choice`；`response.cancel` 真实取消进行中 LLM/TTS 并保证每次回答 `response.done` 严格一次。默认 `server_vad` 自动行为完全不变。
+- **LLM 工具调用与多模态透传（`OpenAiLlmEngine` + `core`）**：新增 `EventType.TOOL_CALL` 与 `ToolCallEvent`（不实现 `TextEvent`）；`OpenAiLlmEngine` 支持 `options.tools`/`tool_choice` 顶层透传（受 `mergeExtraOption` 保护不被 `extraBody` 覆盖）、聚合流式 `delta.tool_calls` 在 `LlmDoneEvent` 前按 index 发出完整 `ToolCallEvent`（`finishReason` 透传 `tool_calls`）、`options.images` 多模态图片组装（URL / data URI / 本地路径 / byte[]）、多模态历史与 `role:"tool"`/`tool_calls` 透传，以及 `prompt=null` 纯 `messages` 续轮。`TelaFatiPipeline` 新增 `speakEvents` 复用分句合成并透传非文本事件，`ChatSession` 新增带 `extraOptions` 的 `chatStream` 重载。
+- **Native 全平台分发产物与 CI 6 平台原生构建**：`tela-fati-codec/pom.xml` 新增默认关闭的 `-Pnative-classifiers` profile（隔离 staging 目录，不影响默认仅含当前平台的主 jar），配合 `scripts/package-native-classifiers.sh` 一键产出并 `jar tf` 自检 6 个平台 classifier 完整 codec jar 与 `all` uber-native jar（可用 `--install` 装入本地仓库按 `<classifier>` 坐标引用，`NativeAudio` 零改动）；`release.yml` 扩展为 6 个原生架构 runner（含 `ubuntu-24.04-arm`、`windows-11-arm` MSVC `-Arch ARM64`）原生编译运行 `test_ta`，发布前做隔离 JVM 真实 native 加载与 fat jar 运行冒烟。
+- 新增主题页 [docs/mqtt-and-xiaozhi-transports.md](docs/mqtt-and-xiaozhi-transports.md) 并同步全部文档导航与规范。
+
 - **多供应商 Map 注册表 `tela.fati.providers`**：在 `tela.fati.providers.<name>` 用松散参数 Map（`type` 或 `preset` 指定协议类型/预设别名）声明任意多个供应商，再把 `tela.fati.llm.provider` / `asr.provider` / `tts.provider` 填成该注册名即可自动装配，新增供应商无需改动 `TelaFatiProperties` 字段；原有 `ollama`/`openai`/`edge`/`local`/`streaming`/`offline` 强类型配置 100% 向后兼容。
   - 新增 `core` 零依赖工具 `ProviderSpec`：键名忽略 `-`、`_`、`.` 与大小写归一化（`base-url`/`baseUrl`/`base_url` 等价），支持 `getInt`/`getDouble`/`getBoolean`/`getMap` 与 `requireString` 中文报错。
   - 新增 `local` 统一工厂 `ProviderEngineFactory`：集中管理 `type` 与预设别名、默认 `base-url`/`model`/`extra-body`（用户配置优先，`extra-body` 中设 `null` 可移除预设默认键），启动期中文必填校验，未知键默认 `WARNING`（只打键名不打值）或 `strict-keys: true` 拒绝启动。
@@ -29,6 +38,12 @@
 - **离线标点恢复后处理**：新增 `PunctuationRestorer`（函数式接口）、`SherpaPunctuationRestorer`（基于本地 sherpa jar 2.0.3 的 CT-Transformer `OfflinePunctuation`）与装饰器 `PunctuatingAsrEngine`；通过 `tela.fati.punctuation.enabled=true` + `model-path`（或自定义 `PunctuationRestorer` Bean）自动包装装配的 ASR 完整句结果。
 - **演示与文档**：`examples` 的 LLM / ASR / TTS 演示参数支持直接填 `providers` 注册名；示例 `application.yml` 增加多供应商注释模板；新增 [docs/providers-and-models.md](docs/providers-and-models.md) 并接入 README 与文档中心双导航及同步矩阵。
 - **离线自动化测试扩展**：新增纯 JDK `ServerSocket` RFC 6455 迷你 WebSocket 服务端测试桩（`MiniWsServer`）与本地 `HttpServer` mock，对全部 HTTP 与 WebSocket 新引擎做零外网、零模型自动化测试（含 PCM 逐字节还原、跨块奇数字节对齐、取消即停、401/错误事件、不泄露 Key 断言与 MP3 解码 DFT 频谱主峰校验）。
+
+### 变更（Changed）
+
+- `scripts/build-native.ps1` 新增 `-Arch` 参数（透传 CMake `-A`）；`native/CMakeLists.txt` 中 `test_ta` 的 `-Wl,--exclude-libs,ALL` 链接选项限定为 `if(MINGW)`（修复 MSVC 构建兼容性，C ABI 未变）。
+- GitHub Releases 中的示例 fat jar 改为包含全 6 平台自研 `tela_audio` 的 `tela-fati-examples-<tag>-all.jar`（替代原先仅含 linux-x86_64 的 `-linux-x86_64.jar` 命名；内部 sherpa native 仍为构建平台版本）。日常 `build.yml` 仍为 3 平台矩阵不变。
+- `OpenAiLlmEngine` 的 `LlmDoneEvent.finishReason()` 透传服务端 `finish_reason`（普通文本轮仍为 `stop`，工具轮为 `tool_calls`）；`Realtime` 的 `session.update` `voice` 在手动/工具语音回复路径下作为 TTS `voice` 选项透传。
 
 ## [1.0.0-SNAPSHOT] - 2026-12-23
 

@@ -3,22 +3,29 @@ package io.github.lincanyitse.telafati.local;
 import io.github.lincanyitse.telafati.event.LlmDeltaEvent;
 import io.github.lincanyitse.telafati.event.LlmDoneEvent;
 import io.github.lincanyitse.telafati.event.TelaFatiEvent;
+import io.github.lincanyitse.telafati.event.ToolCallEvent;
 import io.github.lincanyitse.telafati.json.Json;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
 import io.github.lincanyitse.telafati.local.SseEventReader.SseEvent;
 import io.github.lincanyitse.telafati.local.StreamingHttpSupport.PushSubscription;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Flow;
 
@@ -34,6 +41,11 @@ import java.util.concurrent.Flow;
  *   <li>options 支持 {@code system}、{@code messages}、{@code temperature}、{@code model}、{@code
  *       max_tokens}，以及透传厂商私有参数的 {@code extraBody}/{@code extra-body}（如 {@code
  *       enable_thinking=false} 关闭思考）。
+ *   <li>工具与多模态：{@code options.tools} / {@code options.tool_choice} 透传顶层工具定义（不能被 {@code extraBody}
+ *       覆盖），流式 {@code delta.tool_calls} 按 {@code index} 聚合后在完成事件前为每个工具发一次完整的 {@link ToolCallEvent}；
+ *       {@code options.images}（URL / data URI / 本地图片路径 / byte[] 列表）非空时把本轮 user 消息组装为多模态 content
+ *       parts； 历史 {@code messages} 中的多模态 {@code content} 数组与 {@code role=tool}、{@code tool_calls}
+ *       原样透传。{@code prompt} 传 {@code null} 时不追加新 user 消息（须配合非空 {@code options.messages}），用于纯工具结果续轮。
  *   <li>默认忽略推理增量 {@code delta.reasoning_content} 以保证语音首包延迟；显式开启 {@code includeReasoning} 后作为 {@link
  *       LlmDeltaEvent} 额外发出（仅供文本展示，不建议在语音流水线开启）。
  * </ul>
@@ -144,7 +156,6 @@ public class OpenAiLlmEngine implements StreamingLlmEngine {
 
     @Override
     public Flow.Publisher<TelaFatiEvent> chatStream(String prompt, Map<String, Object> options) {
-        Objects.requireNonNull(prompt, "prompt");
         HttpRequest.Builder builder =
                 StreamingHttpSupport.baseRequest(endpoint, requestTimeout, apiKey)
                         .header("Accept", "text/event-stream")
@@ -174,27 +185,75 @@ public class OpenAiLlmEngine implements StreamingLlmEngine {
     }
 
     private String buildPayload(String prompt, Map<String, Object> options) {
+        if (prompt == null
+                && (options == null
+                        || !(options.get("messages") instanceof List<?> ml && !ml.isEmpty()))) {
+            throw new IllegalArgumentException("prompt 为 null 时必须提供非空 options.messages");
+        }
         Map<String, Object> payload = new LinkedHashMap<>();
         Object modelOpt = options == null ? null : options.get("model");
         payload.put("model", modelOpt instanceof String s && !s.isEmpty() ? s : model);
 
-        List<Map<String, String>> messages = new ArrayList<>();
+        List<Map<String, Object>> messages = new ArrayList<>();
         Object system = options == null ? null : options.get("system");
         if (system instanceof String sys && !sys.isEmpty()) {
-            messages.add(Map.of("role", "system", "content", sys));
+            Map<String, Object> sysMsg = new LinkedHashMap<>();
+            sysMsg.put("role", "system");
+            sysMsg.put("content", sys);
+            messages.add(sysMsg);
         }
         Object history = options == null ? null : options.get("messages");
         if (history instanceof List<?> historyList) {
             for (Object entry : historyList) {
                 Map<String, Object> m = Json.asObject(entry);
-                if (m != null) {
-                    String role = Json.str(m.get("role"), "user");
-                    String content = Json.str(m.get("content"), "");
-                    messages.add(Map.of("role", role, "content", content));
+                if (m == null) continue;
+                Map<String, Object> copy = new LinkedHashMap<>();
+                String role = Json.str(m.get("role"), "user");
+                copy.put("role", role);
+                Object content = m.get("content");
+                if (content instanceof List<?> parts) {
+                    copy.put("content", parts);
+                } else if (content == null && m.get("tool_calls") != null) {
+                    copy.put("content", null);
+                } else {
+                    copy.put("content", Json.str(content, ""));
                 }
+                if (m.get("tool_calls") != null) copy.put("tool_calls", m.get("tool_calls"));
+                if (m.get("tool_call_id") != null) copy.put("tool_call_id", m.get("tool_call_id"));
+                if (m.get("name") instanceof String nameVal) copy.put("name", nameVal);
+                messages.add(copy);
             }
         }
-        messages.add(Map.of("role", "user", "content", prompt));
+        if (prompt != null) {
+            Map<String, Object> userMsg = new LinkedHashMap<>();
+            userMsg.put("role", "user");
+            Object images = options == null ? null : options.get("images");
+            if (images instanceof List<?> imgs && !imgs.isEmpty()) {
+                String defaultMime =
+                        options != null
+                                        && options.get("imageMime") instanceof String im
+                                        && !im.isEmpty()
+                                ? im
+                                : "image/jpeg";
+                List<Map<String, Object>> parts = new ArrayList<>();
+                Map<String, Object> textPart = new LinkedHashMap<>();
+                textPart.put("type", "text");
+                textPart.put("text", prompt);
+                parts.add(textPart);
+                for (Object img : imgs) {
+                    Map<String, Object> urlObj = new LinkedHashMap<>();
+                    urlObj.put("url", resolveImageUrl(img, defaultMime));
+                    Map<String, Object> imgPart = new LinkedHashMap<>();
+                    imgPart.put("type", "image_url");
+                    imgPart.put("image_url", urlObj);
+                    parts.add(imgPart);
+                }
+                userMsg.put("content", parts);
+            } else {
+                userMsg.put("content", prompt);
+            }
+            messages.add(userMsg);
+        }
         payload.put("messages", messages);
         payload.put("stream", true);
 
@@ -204,8 +263,43 @@ public class OpenAiLlmEngine implements StreamingLlmEngine {
         if (maxTokens instanceof Number n) payload.put("max_tokens", n.intValue());
 
         StreamingHttpSupport.mergeExtraOption(
-                payload, defaultExtraBody, options, "messages", "stream");
+                payload, defaultExtraBody, options, "messages", "stream", "tools", "tool_choice");
+        Object tools = options == null ? null : options.get("tools");
+        if (tools instanceof List<?> tl && !tl.isEmpty()) payload.put("tools", tl);
+        Object toolChoice = options == null ? null : options.get("tool_choice");
+        if (toolChoice != null) payload.put("tool_choice", toolChoice);
         return Json.stringify(payload);
+    }
+
+    private static String resolveImageUrl(Object image, String defaultMime) {
+        if (image instanceof byte[] bytes) {
+            return "data:" + defaultMime + ";base64," + Base64.getEncoder().encodeToString(bytes);
+        }
+        if (image instanceof String raw && !raw.isBlank()) {
+            String s = raw.strip();
+            if (s.startsWith("data:") || s.startsWith("http://") || s.startsWith("https://")) {
+                return s;
+            }
+            Path path = Path.of(s);
+            if (!Files.isRegularFile(path)) {
+                throw new IllegalArgumentException("images 中的本地图片文件不存在: " + s);
+            }
+            byte[] bytes;
+            try {
+                bytes = Files.readAllBytes(path);
+            } catch (IOException e) {
+                throw new IllegalArgumentException("读取本地图片文件失败: " + s, e);
+            }
+            String lower = s.toLowerCase(Locale.ROOT);
+            String mime =
+                    lower.endsWith(".png")
+                            ? "image/png"
+                            : lower.endsWith(".gif")
+                                    ? "image/gif"
+                                    : lower.endsWith(".webp") ? "image/webp" : "image/jpeg";
+            return "data:" + mime + ";base64," + Base64.getEncoder().encodeToString(bytes);
+        }
+        throw new IllegalArgumentException("不支持的 images 元素类型（支持 String URL/data URI/路径或 byte[]）");
     }
 
     private void runStream(
@@ -213,6 +307,7 @@ public class OpenAiLlmEngine implements StreamingLlmEngine {
             throws Exception {
         StringBuilder full = new StringBuilder();
         String finishReason = "stop";
+        Map<Integer, ToolAcc> toolAccs = new TreeMap<>();
         InputStream body =
                 StreamingHttpSupport.openCheckedStream(httpClient, request, sub, "LLM 服务");
         if (body == null) return;
@@ -247,10 +342,44 @@ public class OpenAiLlmEngine implements StreamingLlmEngine {
                     full.append(text);
                     sub.emit(new LlmDeltaEvent(text));
                 }
+                List<Object> toolDeltas = Json.asList(delta.get("tool_calls"));
+                if (toolDeltas != null) {
+                    for (Object item : toolDeltas) {
+                        Map<String, Object> td = Json.asObject(item);
+                        if (td == null) continue;
+                        int idx = Json.intVal(td.get("index"), 0);
+                        ToolAcc acc = toolAccs.computeIfAbsent(idx, ToolAcc::new);
+                        String tid = Json.str(td.get("id"), null);
+                        if (tid != null && !tid.isEmpty()) acc.id = tid;
+                        Map<String, Object> fn = Json.asObject(td.get("function"));
+                        if (fn != null) {
+                            String fnName = Json.str(fn.get("name"), null);
+                            if (fnName != null && !fnName.isEmpty()) acc.name = fnName;
+                            String argPart = Json.str(fn.get("arguments"), null);
+                            if (argPart != null) acc.arguments.append(argPart);
+                        }
+                    }
+                }
+            }
+        }
+        if (!sub.isCancelled()) {
+            for (ToolAcc acc : toolAccs.values()) {
+                sub.emit(new ToolCallEvent(acc.id, acc.name, acc.arguments.toString(), acc.index));
             }
         }
         sub.emit(new LlmDoneEvent(full.toString(), finishReason));
         sub.complete();
+    }
+
+    private static final class ToolAcc {
+        final int index;
+        String id = "";
+        String name = "";
+        final StringBuilder arguments = new StringBuilder();
+
+        ToolAcc(int index) {
+            this.index = index;
+        }
     }
 
     @Override

@@ -69,9 +69,42 @@ public final class ChatSession {
      */
     public Flow.Publisher<TelaFatiEvent> chatStream(String userText) {
         Objects.requireNonNull(userText, "userText");
+        Map<String, Object> options = turnOptions();
         return subscriber ->
-                llm.chatStream(userText, turnOptions())
+                llm.chatStream(userText, options)
                         .subscribe(new RecordingSubscriber(subscriber, userText));
+    }
+
+    /**
+     * 流式单轮对话并附带额外选项（如 {@code tools}、{@code tool_choice}），或在显式给出完整 {@code messages} 时自定义上下文。
+     *
+     * <p>若 {@code userText} 为 {@code null} 或 {@code extraOptions} 显式包含 {@code messages} 键，则只透传底层
+     * LLM 事件流， 不自动把本轮写入 {@code history}（由调用方自行管理完整上下文）。
+     *
+     * @param userText 用户输入文本（可为 {@code null}，表示仅依赖上下文发起续轮）
+     * @param extraOptions 额外 LLM 选项（同名键覆盖默认的 {@code system}/{@code messages}；可为 {@code null}）
+     * @return 事件流
+     */
+    public Flow.Publisher<TelaFatiEvent> chatStream(
+            String userText, Map<String, Object> extraOptions) {
+        Map<String, Object> options = turnOptions();
+        if (extraOptions != null) {
+            for (Map.Entry<String, Object> e : extraOptions.entrySet()) {
+                if (e.getValue() != null || options.containsKey(e.getKey())) {
+                    options.put(e.getKey(), e.getValue());
+                }
+            }
+        }
+        boolean record =
+                userText != null && (extraOptions == null || !extraOptions.containsKey("messages"));
+        return subscriber -> {
+            if (!record) {
+                llm.chatStream(userText, options).subscribe(subscriber);
+            } else {
+                llm.chatStream(userText, options)
+                        .subscribe(new RecordingSubscriber(subscriber, userText));
+            }
+        };
     }
 
     /**

@@ -16,6 +16,8 @@ public enum EventType {
     LLM_DELTA,
     /** LLM 生成完成（携带全文与结束原因）。 */
     LLM_DONE,
+    /** LLM 产出的单次完整工具调用（参数分片已聚合完成）。 */
+    TOOL_CALL,
     /** TTS 合成出的音频块。 */
     TTS_AUDIO,
     /** 任意环节发生错误。 */
