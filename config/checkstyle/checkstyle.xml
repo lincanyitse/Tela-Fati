@@ -46,6 +46,15 @@
             <property name="option" value="text"/>
         </module>
 
+        <!--
+          JDK 语义类规则（对应 Java 语言强制要求，非团队主观风格）：
+          - StringLiteralEquality：禁止字符串字面量使用 == / != 比较。
+          - MissingOverride：带 {@inheritDoc} Javadoc 的覆写必须加 @Override（Checkstyle 语义仅覆盖该场景；
+            当前代码库无 @inheritDoc，因此规则处于兜底状态）。通用覆写漏 @Override 由编译/评审约定把关。
+        -->
+        <module name="MissingOverride"/>
+        <module name="StringLiteralEquality"/>
+
         <!-- 危险调试输出 -->
         <module name="RegexpSinglelineJava">
             <property name="id" value="noPrintStackTrace"/>

@@ -142,7 +142,7 @@ tela-fati-examples/           7 个 CommandLineRunner 演示与 Spring Boot fat 
 - 格式化：**Spotless + google-java-format `AOSP` 风格（4 空格缩进）**，`removeUnusedImports`、import 排序、去行尾空白、文件末尾换行。禁止 `import x.*`（静态导入如 `org.junit.jupiter.api.Assertions.*` 允许），禁止 Tab 缩进 Java 文件。
 - **禁止内联全路径（FQN）类名**：代码记号区（方法体、字段声明、参数/返回类型、泛型实参）统一用 `import` 后的简单类名，不写 `java.util.Arrays.copyOf(...)`、`io.github...Xxx` 这类内联全限定类名；嵌套类型 import 顶层类后写 `外层.内部`（如 `Flow.Publisher`）。唯一例外是**同名冲突消歧**（如同文件同时引用 `audio.SpeechSegment` 与 `com.k2fsa.sherpa.onnx.SpeechSegment`）：此时只让一方用简单名、另一方保留 FQN——优先让本文件引用频次高的一方用简单名，频次相当时项目自有 SPI/类型优先。注解中的 `@ConditionalOnClass(name = "全限定类名")` 字符串是刻意不触发类加载的写法，不要改成 class 字面量，也不要把它当代码 FQN 改掉。
   - 不加 Checkstyle `RegexpSinglelineJava` 禁 FQN 正则门禁（`ignoreComments=true` 只滤注释、不滤字符串字面量，会误伤 `@ConditionalOnClass(name = ...)` 等合法字符串）。
-- Checkstyle 只管语义卫生与命名（不与格式化器重叠缩进/换行规则）：禁止 `printStackTrace()`，禁止库代码 `System.out.println/print`（`LlmDemoRunner` 已在 `suppressions.xml` 精确豁免）；空块必须写注释说明为什么为空。
+- Checkstyle 只管语义卫生与命名（不与格式化器重叠缩进/换行规则）：禁止 `printStackTrace()`，禁止库代码 `System.out.println/print`（`LlmDemoRunner` 已在 `suppressions.xml` 精确豁免）；空块必须写注释说明为什么为空；启用 `StringLiteralEquality`（禁字符串字面量 `==`）与 `MissingOverride`（带 `{@inheritDoc}` 的覆写必须加 `@Override`，注意该规则在 Checkstyle 中仅覆盖 `@inheritDoc` 场景）。
 - 注释只写 **WHY**（非显然约束、坑、协议出处），公开 SPI 写简短 Javadoc；不要写解释 WHAT 的流水账注释或过期历史引用。
 - 提交信息：Conventional Commits + 中文描述，如 `fix(codec): 修复单声道 MP3 编码音调翻倍`（详见 `CONTRIBUTING.md`）。
 - **文档同步**：改动 `tela_audio.h` -> 同步 `docs/native-codec-api.md`；改 `TelaFatiProperties` -> 同步 README 配置表；改供应商 `type`/参数键 -> 同步 `docs/providers-and-models.md`；改协议事件/端点 -> 同步 `docs/voice-pipeline-and-protocols.md`；改构建脚本/`deps.env`/加载顺序 -> 同步 `docs/build-and-packaging.md`。提交前跑 `bash scripts/check-docs.sh`（规范详见 `docs/README.md`）。
