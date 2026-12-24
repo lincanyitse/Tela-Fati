@@ -18,6 +18,7 @@
 - `VoicePipeline` 单回合 ASR/LLM/TTS 失败会取消 VAD 订阅，会话随后不再响应语音；现仅结束当前回合。
 - `AnthropicLlmEngine` 在 `prompt=null` 且 `messages` 非空时不再空指针。
 - Linux 编译缺少 `stddef.h`、`test_ta` 未链接 libm；macOS 构建脚本在 bash 3.2 下展开空数组失败；发布工作流改用仍可用的 macOS runner，并在汇总任务中先编译原生库。
+- Linux 编译 Speex / SpeexDSP 时找不到 CMake 生成的 `speex_config_types.h` / `speexdsp_config_types.h`；现将 `_deps/gen/include/speex` 加入对应静态库的 include 路径。
 
 ### 变更（Changed）
 
@@ -27,6 +28,7 @@
 - `NativeAudio` JAR 解压缓存目录加入原生库内容哈希。
 - MQTT 匿名监听非回环地址时打印 WARN。
 - Maven 版本改为 `1.0.0-rc1`；JAR、原生 zip 与 Release 附件附带 LICENSE、NOTICE 与第三方许可证全文，Release 另附 LGPL 对应源码归档（`1.0.0-rc1` 发布附件全为普通文件，可直接 `sha256sum` 与上传）。
+- 发布文档中的 macOS runner 改为 `macos-15-intel` / `macos-15`；日常 CI 临时允许 `rewrite` 分支触发。
 
 ### 已知限制（rc1）
 
