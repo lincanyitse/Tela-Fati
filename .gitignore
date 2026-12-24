@@ -48,3 +48,9 @@ native/deps/
 /pipeline-output.mp3
 /pipeline-output.opus
 /voice-output.wav
+# Local secrets / private keys (never commit credentials)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
