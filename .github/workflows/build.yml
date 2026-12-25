@@ -5,16 +5,100 @@ on:
     branches: [ main, rewrite ]
   pull_request:
     branches: [ main, rewrite ]
+  workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
+  preflight:
+    name: preflight (select macos runner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      macos: ${{ steps.pick.outputs.macos }}
+    steps:
+      - id: pick
+        name: Choose macOS label from recent queue health
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import urllib.request
+          import json
+          from datetime import datetime
+
+          PRIMARY = "macos-latest"
+          FALLBACK = "macos-15-intel"
+          REPO = os.environ["REPO"]
+          TOKEN = os.environ.get("GH_TOKEN", "")
+
+          def api(path):
+              req = urllib.request.Request(
+                  "https://api.github.com/repos/" + REPO + path,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "User-Agent": "telafati-build-preflight",
+                      **({"Authorization": "Bearer " + TOKEN} if TOKEN else {}),
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=10) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          def ts(s):
+              return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+          choose = PRIMARY
+          reason = "默认滚动标签"
+          try:
+              data = api("/actions/workflows/build.yml/runs?per_page=12&status=completed")
+              obs = []
+              for run in data.get("workflow_runs", []):
+                  if len(obs) >= 3:
+                      break
+                  jobs = api(f"/actions/runs/{run['id']}/jobs?per_page=20").get("jobs", [])
+                  for j in jobs:
+                      if PRIMARY not in (j.get("labels") or []):
+                          continue
+                      steps = j.get("steps") or []
+                      starts = [s["started_at"] for s in steps if s.get("started_at")]
+                      if j.get("conclusion") == "cancelled" and not starts:
+                          obs.append(("timeout", None))
+                      elif starts:
+                          queue_sec = (min(map(ts, starts)) - ts(j["created_at"])).total_seconds()
+                          obs.append(("ran", queue_sec))
+              timeouts = sum(1 for k, _ in obs if k == "timeout")
+              queue_times = [int(s) for k, s in obs if k == "ran"]
+              slow = sum(1 for s in queue_times if s > 120)
+              if obs and (timeouts >= 1 or slow >= 1):
+                  choose = FALLBACK
+                  reason = f"{PRIMARY} 近期拥堵：近 {len(obs)} 次观测中排队超时 {timeouts} 次、排队超 120s {slow} 次（排队耗时 {queue_times}s），切换 {FALLBACK}"
+              elif obs:
+                  reason = f"{PRIMARY} 近期排队正常（观测 {len(obs)} 次，排队耗时 {queue_times}s）"
+              else:
+                  reason = f"近期无 {PRIMARY} 完整样本，保留默认 {PRIMARY}"
+          except Exception as e:
+              reason = f"查询历史排队状态异常（{type(e).__name__}: {e}），安全回退默认 {PRIMARY}"
+
+          print("preflight decision:", choose, "-", reason)
+          out_path = os.environ["GITHUB_OUTPUT"]
+          with open(out_path, "a", encoding="utf-8") as fh:
+              fh.write(f"macos={choose}\n")
+          PY
+
   build:
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:
-        os: [ windows-latest, ubuntu-latest, macos-latest ]
+        include:
+          - os: windows-latest
+          - os: ubuntu-latest
+          - os: ${{ needs.preflight.outputs.macos }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
