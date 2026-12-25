@@ -63,6 +63,9 @@
   - `SentenceSplitter` 中文/英文智能分句（小数点保护、闭引号归属、纯标点句子过滤、超长软切），LLM 边生成边送 TTS。
   - `VoicePipeline` 支持**全双工 barge-in 打断**：新说话开始立即取消旧回复，通过“代际 token”丢弃迟到音频，回调严格保证 `onResponseEnd` 每次回答只触发一次。
   - `WakeWordGate` 唤醒词门控（接入 sherpa KWS），`EngineSessionGuard` 全局会话并发限制，`ChatSession` 历史截断与系统提示词。
+- **RAG 检索底座（`tela-fati-rag`，零第三方依赖）**
+  - `EmbeddingEngine` / `VectorStore` / `Reranker` / `KnowledgeBase` SPI；本地纯 Java 实现 `TextChunker`（复用 `SentenceSplitter` 按句切块 + overlap）、`KeywordIndex`（中文 bigram + 英文词 TF-IDF + 短语加权）、`InMemoryVectorStore`（余弦相似度）、`HybridKnowledgeBase`（向量 + 关键词加权/RRF 融合，任一路为空自动降级）、`WeightedReranker`。
+  - 云端/本地 Embedding 引擎：OpenAI 兼容 `/v1/embeddings`（含阿里云百炼 `text-embedding-v4`、火山方舟、腾讯混元预设）与 Ollama 原生 `/api/embed`，经 `ProviderEngineFactory.createEmbedding` 构造（本轮仅库层，未加 starter 自动装配，详见 [docs/rag-and-embeddings.md](docs/rag-and-embeddings.md)）。
 - **Spring Boot Starter 与双协议服务端**
   - 自动装配 + `@ConditionalOnMissingBean`（你的自定义 Bean 永远优先于默认实现），`tela.fati.*` 类型安全配置。
   - OpenAI Realtime 兼容端点 `/v1/realtime`（24kHz PCM 上下行，内置重采样与 MP3 TTS→PCM 归一化）。
@@ -112,7 +115,7 @@ flowchart TB
 
 更详细的分层原理、模块依赖规则与状态机图见 [docs/architecture.md](docs/architecture.md)。
 
-### 模块概览（11 个 Maven 模块）
+### 模块概览（12 个 Maven 模块）
 
 | 模块 | 职责一句话 | 第三方运行时依赖 |
 | --- | --- | --- |
@@ -123,8 +126,9 @@ flowchart TB
 | `tela-fati-asr` | `AsrEngine` / `StreamingAsrEngine` SPI | **无** |
 | `tela-fati-llm` | `LlmEngine` / `StreamingLlmEngine` SPI | **无** |
 | `tela-fati-tts` | `TtsEngine` / `StreamingTtsEngine` SPI | **无** |
+| `tela-fati-rag` | `EmbeddingEngine` / `VectorStore` / `Reranker` / `KnowledgeBase` SPI + `TextChunker` / `KeywordIndex` / `InMemoryVectorStore` / `HybridKnowledgeBase` / `WeightedReranker` | **无**（依赖 `core`） |
 | `tela-fati-codec` | 自研 `tela_audio` JNA 绑定与加载、Opus/MP3/Speex/Ogg/重采样/预处理 Java API | `core` + `jna` |
-| `tela-fati-local` | sherpa-onnx 本地 VAD/ASR/TTS/KWS、多厂商云端与 WebSocket ASR/LLM/TTS、标点恢复、`PcmTtsEngine` | `codec` + `sherpa-onnx-jvm`（HTTP/WebSocket 用 JDK 内置 `HttpClient`/`WebSocket`，JSON 用自研 `Json`，**零厂商 SDK**） |
+| `tela-fati-local` | sherpa-onnx 本地 VAD/ASR/TTS/KWS、多厂商云端与 WebSocket ASR/LLM/TTS、HTTP Embedding（OpenAI 兼容 / Ollama）、标点恢复、`PcmTtsEngine` | `codec` + `sherpa-onnx-jvm`（HTTP/WebSocket 用 JDK 内置 `HttpClient`/`WebSocket`，JSON 用自研 `Json`，**零厂商 SDK**） |
 | `tela-fati-spring-boot-starter` | 自动装配、`VoicePipeline` / `TelaFatiPipeline`、Realtime 与 Xiaozhi（WebSocket 及可选 MQTT+UDP）端点 | Spring Boot、上述模块（`local`、`mqtt` 与 `websocket` 为 optional） |
 | `tela-fati-examples` | 6 个演示 Runner 与可执行 fat jar | Spring Boot WebSocket |
 
@@ -597,7 +601,7 @@ try (var llm = new OllamaLlmEngine("http://localhost:11434", "qwen2.5:7b");
 支持的生态一览（完整参数键与协议帧细节见 **[docs/providers-and-models.md](docs/providers-and-models.md)**）：
 
 - **LLM**：`openai` / `openai-llm`、`deepseek`、`qwen`（百炼，默认带 `enable_thinking: false` 关思考）、`moonshot`、`zhipu`（默认关 `thinking`）、`volcengine-ark`、`siliconflow`、`groq`、`gemini`、`ollama`、`vllm`，以及 **Anthropic Claude 原生** `anthropic`（`claude`）。OpenAI 兼容引擎统一支持 `extra-body` 透传私有参数与 `include-reasoning` 开关（语音默认忽略 `reasoning_content`）。
-- **ASR**：OpenAI 兼容 multipart `openai-asr` / `groq-asr` / `siliconflow-asr`；阿里云 `dashscope-asr`（`qwen3-asr-flash` Base64 WAV 直传，支持 SSE 文本流式）；**千问 WebSocket 实时 ASR** `dashscope-realtime-asr`（`qwen3-asr-flash-realtime`，`manual` 外部 VAD 模式 / `server_vad` 服务端 VAD 模式）；**Paraformer 双工 WebSocket ASR** `dashscope-ws-asr`（`paraformer-realtime-v2`，二进制帧音频上行）。
+- **ASR**：OpenAI 兼容 multipart `openai-asr` / `groq-asr` / `siliconflow-asr`；阿里云 `dashscope-asr`（`qwen3-asr-flash` Base64 WAV 直传，支持 SSE 文本流式）；**千问 WebSocket 实时 ASR** `dashscope-realtime-asr`（`qwen3-asr-flash-realtime`，`manual` 外部 VAD 模式 / `server_vad` 服务端 VAD 模式）；**Paraformer 双工 WebSocket ASR** `dashscope-ws-asr`（`paraformer-realtime-v2`，二进制帧音频上行）。HTTP ASR 支持可取消限时 `transcribe` 重载，两个 WS ASR 支持 `StreamingAsrSession` 长连接多轮复用（详见 [SPI 契约](docs/voice-pipeline-and-protocols.md#引擎-spi-契约)）。
 - **TTS**：OpenAI 兼容 `openai-tts`（支持 `instructions` 语气、`pcm`/`mp3`）/ `siliconflow-tts`；阿里云百炼 HTTP SSE `dashscope-tts`（`qwen3-tts` 与 `cosyvoice`/`qwen-audio` 两类端点，裸 PCM16 输出，忽略尾帧 URL）；**千问 WebSocket 实时 TTS** `dashscope-realtime-tts`（`qwen3-tts-flash-realtime`，`response.audio.delta` 24kHz PCM16 流式下发）；**CosyVoice 双工 WebSocket TTS** `dashscope-ws-tts`（二进制音频帧）；火山豆包 V3 HTTP SSE `volcengine-tts`（`seed-tts-2.0`，`voice_instruction`/`emotion`）。
 - **标点恢复后处理**：`tela.fati.punctuation.*` 使用 sherpa CT-Transformer（`OfflinePunctuation`）包装自动装配的 ASR 整句结果，改善 `SentenceSplitter` 分句。
 
@@ -843,7 +847,8 @@ GitHub 打开 [`docs/`](docs/README.md) 目录会自动渲染索引页。
 | [docs/codec-and-audio.md](docs/codec-and-audio.md) | Java `codec` 包逐个类的使用指南：Opus/MP3/Speex/重采样/预处理/Ogg/WAV 的代码示例、参数语义、线程安全与常见坑 |
 | [docs/voice-pipeline-and-protocols.md](docs/voice-pipeline-and-protocols.md) | SPI 契约、本地/云端引擎实现对照、`SentenceSplitter` 规则、`VoicePipeline` 打断保证、`WakeWordGate`、Realtime 与 Xiaozhi 协议字段/事件完整映射 |
 | [docs/mqtt-and-xiaozhi-transports.md](docs/mqtt-and-xiaozhi-transports.md) | `tela-fati-mqtt` 纯 JDK MQTT 3.1.1 Broker/Client 用法、xiaozhi MQTT+UDP（AES-128-CTR）桥配置与帧格式、ESP32 NVS 与外部 OTA 参数对接 |
-| [docs/providers-and-models.md](docs/providers-and-models.md) | 多供应商与模型全指南：LLM/ASR/TTS `type` 与预设总表、OpenAI `options` 工具与多模态透传、Qwen/CosyVoice/Paraformer WebSocket 协议、阿里/火山 HTTP SSE、Claude 原生、Map 注册表防错、标点恢复与完整 YAML 模板 |
+| [docs/providers-and-models.md](docs/providers-and-models.md) | 多供应商与模型全指南：LLM/ASR/TTS/Embedding `type` 与预设总表、OpenAI `options` 工具与多模态透传、Qwen/CosyVoice/Paraformer WebSocket 协议、阿里/火山 HTTP SSE、Claude 原生、Map 注册表防错、标点恢复与完整 YAML 模板 |
+| [docs/rag-and-embeddings.md](docs/rag-and-embeddings.md) | RAG 检索底座：`tela-fati-rag` 的 Embedding/VectorStore/Reranker/KnowledgeBase SPI、`TextChunker`/`KeywordIndex`/`InMemoryVectorStore`/`HybridKnowledgeBase`/`WeightedReranker`、Embedding 供应商与 `ProviderEngineFactory.createEmbedding` 预设、外部向量库与厂商知识库接入 |
 | [docs/build-and-packaging.md](docs/build-and-packaging.md) | 工具链准备、`deps.env` + `deps.sha256` 供应链升级流程、CMake 选项、JAR native 打包 profile、`NativeAudio` 五步加载流程图、多平台分发与构建排障表 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献流程、分支与 Conventional Commits 规范、Spotless/Checkstyle 工作流、C ABI 检查清单、PR 自检项 |
 | [CLAUDE.md](CLAUDE.md) | 面向 AI 助手（Claude Code 等）与深度贡献者的仓库手册：模块依赖铁律、C ABI 铁律、历史踩坑防回退清单、测试铁律、禁止事项 |

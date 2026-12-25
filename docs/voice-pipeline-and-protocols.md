@@ -23,16 +23,44 @@
 | `tela-fati-vad` | `VadEngine` | `List<SpeechSegment> detect(byte[] pcm)`（非流式整段切分） | — |
 | `tela-fati-vad` | `StreamingVadEngine extends VadEngine` | `Flow.Publisher<SpeechSegment> detect(Flow.Publisher<byte[]> audioStream)`、`int frameBytes()` | `detectEvents(Flow.Publisher<byte[]>)` 返回 `Flow.Publisher<VadEvent>`（含 `SPEECH_START` / `SPEECH_END` / `SPEECH_SEGMENT`；默认实现若不支持事件流抛 `UnsupportedOperationException`，`AdaptiveVadEngine` 与 `SherpaVadEngine` 均支持）；`detect(byte[])` 默认可借流式接口一次性实现 |
 | `tela-fati-vad` | `KeywordSpotter extends AutoCloseable` | `String accept(byte[] pcm16)`（命中关键词返回词文本，未命中返回 `null`）、`void reset()` | `close()` 释放底层模型资源 |
-| `tela-fati-asr` | `AsrEngine` | `String transcribe(SpeechSegment segment)` | — |
+| `tela-fati-asr` | `AsrEngine` | `String transcribe(SpeechSegment segment)` | `default transcribe(segment, Duration timeout, BooleanSupplier cancelled)`（默认委托旧 `transcribe(segment)`）；`default boolean supportsStreamingSession()`（默认 `false`）；`default openStreamingSession(Consumer<TranscriptEvent>)` / `openStreamingSession(listener, onError)`（默认抛 `UnsupportedOperationException`） |
 | `tela-fati-asr` | `StreamingAsrEngine extends AsrEngine` | `Flow.Publisher<TelaFatiEvent> transcribe(Flow.Publisher<SpeechSegment> segments)` | 默认 `transcribe(SpeechSegment)` 收集流式事件中的 `TranscriptEvent` 文本拼接返回 |
+| `tela-fati-asr` | `StreamingAsrSession extends AutoCloseable`（由支持会话的引擎 open 返回） | `void push(SpeechSegment segment)`、`CompletableFuture<String> endSegment()`、`boolean isOpen()`、`void close()` | `default pushSegment(SpeechSegment)` = `push` + `endSegment`；实现方覆写 `AsrEngine.supportsStreamingSession()` 返回 `true` 并提供会话 |
 | `tela-fati-llm` | `LlmEngine` | `String chat(String prompt, Map<String, Object> options)` | — |
 | `tela-fati-llm` | `StreamingLlmEngine extends LlmEngine` | `Flow.Publisher<TelaFatiEvent> chatStream(String prompt, Map<String, Object> options)` | 默认 `chat(prompt, options)` 通过订阅 `chatStream` 收集全部 `TextEvent` 文本拼接返回；`chatStream` 实现约定发送若干 `LlmDeltaEvent`（实现 `TextEvent`）与恰好一个 `LlmDoneEvent` 结束标记 |
 | `tela-fati-tts` | `TtsEngine` | `byte[] synthesize(String text, Map<String, Object> options)` | `outputEncoding()`（默认 `"pcm16"`，Edge TTS 覆写为 `"mp3"`）、`outputSampleRate()`（默认 `24000`）、`outputChannels()`（默认 `1`）——调用方据此知道 `synthesize` / `synthesizeStream` 吐出的 `byte[]` 是裸 PCM 还是 MP3 压缩字节 |
-| `tela-fati-tts` | `StreamingTtsEngine extends TtsEngine` | `Flow.Publisher<byte[]> synthesizeStream(String text, Map<String, Object> options)` | 默认 `synthesize(text, options)` 收集全部音频块拼接返回 |
+| `tela-fati-tts` | `StreamingTtsEngine extends TtsEngine` | `Flow.Publisher<byte[]> synthesizeStream(String text, Map<String, Object> options)` | 默认 `synthesize(text, options)` 收集全部音频块拼接返回；Javadoc 明确块粒度/首块延迟取决于底层模型（HTTP chunked ≠ 模型流式）与 `Subscription.cancel()` 中止上游契约 |
 
 `options` 常用键约定（自定义实现可扩展）：
 - LLM（`OpenAiLlmEngine` / `OllamaLlmEngine` / `AnthropicLlmEngine` 实现读取以下键）：`"model"`（覆盖构造时的模型名）、`"system"`（字符串；OpenAI 兼容放首条 `role="system"` 消息，Anthropic 放请求体顶层 `system` 字段并合并历史中的 system 消息）、`"messages"`（`List` 形式的 `{role, content}` 历史消息）、`"temperature"`（浮点数温度）、`"max_tokens"`（Integer 最大生成 token 数）。此外 OpenAI 兼容与 Anthropic 均支持 `"extraBody"`/`"extra-body"`（Map，透传厂商私有参数，不覆盖 `messages`/`stream`/`model`/`system` 等保护字段；值为 `null` 可移除构造默认注入的同名参数），`OpenAiLlmEngine` 还支持 `"includeReasoning"`/`"include_reasoning"`（默认 `false` 忽略 `delta.reasoning_content`，设 `true` 额外作为 `LlmDeltaEvent` 发出）。
 - TTS：具体实现相关（如 `EdgeTtsEngine` 读取 `voice`/`rate`/`pitch`/`volume`；`OpenAiTtsEngine` 读取 `voice`/`instructions`/`speed`；`VolcengineTtsEngine` 读取 `speaker`/`voice_instruction`/`emotion`/`speed_ratio`/`req_model`；`QwenRealtimeTtsEngine` 读取 `voice`/`mode`/`language_type`/`speech_rate`/`pitch_rate`/`instructions`；详见 [providers-and-models.md](providers-and-models.md)）。
+
+### ASR 可取消重载与长连接流式会话（1.0.0-rc1 向后兼容新增）
+
+面向服务端低延迟与可打断场景，`AsrEngine` 新增的方法**全部为 `default`**，不改变任何现有方法签名与默认行为：
+
+1. **可取消/可限时重载 `transcribe(SpeechSegment segment, Duration timeout, BooleanSupplier cancelled)`**：
+   - SPI 默认实现直接委托 `transcribe(segment)`（保证未改动的旧实现照常可用，但不承诺中止底层 IO）。
+   - `OpenAiAsrEngine` 与 `DashScopeAsrEngine` 覆写为 `HttpClient.sendAsync` 异步请求 + 共享守护调度器：超时到期或 `cancelled` 每 50ms 轮询返回 `true` 时调用 `future.cancel(true)` 立即中止底层 HTTP exchange 并关闭响应流（不傻等配置的 `timeout-seconds`，也不依赖 `Future.cancel` 中断 socket read）。请求前已 `cancelled` 则不发请求直接抛 `IllegalStateException`；所有超时/取消/网络错误信息绝不包含 `api-key` 或 `Authorization`。
+   - 旧 `transcribe(segment)` 仍走原 `requestTimeout`（`timeout-seconds`）同步请求路径，行为与异常文案完全不变。
+2. **长连接流式会话 `StreamingAsrSession`**（`io.github.lincanyitse.telafati.asr`）：
+   - 调用方先 `engine.supportsStreamingSession()` 探测（默认 `false`；`ParaformerWsAsrEngine` 与 `QwenRealtimeAsrEngine` 返回 `true`），通过 `engine.openStreamingSession(listener[, onError])` 打开会话。`PunctuatingAsrEngine` 刻意保留默认 `false`，避免绕过标点恢复直接消费裸会话事件。
+   - `push(segment)` 把 16bit 单声道 PCM 追加到**当前切句**（非阻塞入队，同一轮可多次 `push`；奇数字节抛 `IllegalArgumentException`；已关闭抛 `IllegalStateException`）；`endSegment()` 切句定稿并立即返回 `CompletableFuture<String>`（定稿文本完成时返回；空切句立即以 `""` 完成且不发网络帧）；外层 VAD 已给完整 `SpeechSegment` 时用 `pushSegment(segment)`（= `push` + `endSegment`）。
+   - 回调 `listener` 收 `TranscriptEvent`（`isPartial()` 区分 partial/final）。会话内由单一 worker **严格串行**处理每轮：单轮 partial 在 final 之前，不同轮次的 partial/final 不交错；`endSegment()` 的 future 只会在该轮 final 回调已下发后完成。
+   - `close()` 幂等并立即 `ws.abort()` 释放底层连接（未完成 future 全部异常完成，**不触发** `onError`）；协议错误（如 `task-failed`）/传输断连/超时使 `isOpen()` 变 `false`，pending future 异常完成并**仅回调一次** `onError`（消息不含鉴权信息）。关闭底层引擎 `close()` 也会连带关闭其全部打开的会话。
+
+```java
+if (asr.supportsStreamingSession()) {
+    try (StreamingAsrSession session = asr.openStreamingSession(
+            ev -> { if (!ev.isPartial()) deliverFinal(ev.text()); },
+            err -> onSessionBroken(err))) {
+        String text1 = session.pushSegment(vadSeg1).get(3, TimeUnit.SECONDS);
+        String text2 = session.pushSegment(vadSeg2).get(3, TimeUnit.SECONDS); // 复用同一条 WS，未重复握手
+    }
+}
+// 非 WS 会话引擎走 HTTP 可取消重载：超时或 barge-in 取消标志翻转即真正中止底层 HTTP
+String text = asr.transcribe(vadSeg, Duration.ofMillis(1500), bargeInFlag::get);
+```
 
 ---
 
@@ -50,10 +78,10 @@
 | LLM | `OllamaLlmEngine` | **继承 `OpenAiLlmEngine`**：调 Ollama 自带的 OpenAI 兼容接口 `/v1/chat/completions`（`apiKey=null`，不带 `Authorization` 头）；默认地址/模型常量为 `DEFAULT_BASE_URL`（`http://localhost:11434`）与 `DEFAULT_MODEL`（`qwen2.5:7b`） | 否（需本地/远端运行 Ollama 服务） | 本机/局域网 HTTP | `baseUrl` 支持 `http://localhost:11434`（自动补成 `/v1/chat/completions`）或 `http://localhost:11434/v1`；SSE 流解析为 `LlmDeltaEvent` |
 | LLM | `OpenAiLlmEngine` | 任意 OpenAI 兼容 `/chat/completions`（`resolveEndpoint`：已含资源后缀原样使用，最后一段为版本段 `v1`/`v3`/`v4`/`v1beta` 或 `openai` 时直接补后缀，其余补 `/v1` 前缀；默认地址/模型常量为 `DEFAULT_BASE_URL`=`https://api.openai.com`、`DEFAULT_MODEL`=`gpt-4o-mini`） | 否 | 需要 HTTP 可达 | JDK `HttpClient` `BodyHandlers.ofInputStream()` + `SseEventReader` 独立守护线程 `"tela-llm-stream"` 读 SSE；发 `LlmDeltaEvent` 增量，完成发一次 `LlmDoneEvent(fullText, finishReason)`；`Subscription.cancel()` 立即关闭响应输入流中止底层 HTTP 读取；构造默认 `extraBody` + `options.extraBody` 合并（保护 `messages`/`stream`）；默认忽略 `reasoning_content` |
 | LLM | `AnthropicLlmEngine` | Anthropic Claude 原生 `POST /v1/messages`（`x-api-key` + `anthropic-version: 2023-06-01`，默认模型 `claude-haiku-5-5`，`max_tokens` 默认 4096） | 否 | 需要外网可达 Anthropic | `system` 放顶层、`messages` 仅含 `user`/`assistant`；`SseEventReader` 只取 `content_block_delta` 中 `text_delta` 发 `LlmDeltaEvent`，忽略 `thinking_delta`，在 `message_stop`（或正常 EOF）发一次 `LlmDoneEvent`；`error` 事件/非 200 走 `onError`（不泄露 API Key） |
-| ASR | `OpenAiAsrEngine` | OpenAI 兼容 `POST /v1/audio/transcriptions`（multipart/form-data，`file` 字段用 `WavFile.toBytes` 打 WAV，`response_format=json`） | 否 | 需要 ASR 服务可达 | `api-key` 可空（非空发 Bearer，兼容本地网关）；HTTP 200 取 `text` 返回 `strip()`；非 200 抛带状态码与服务端 message 的 `IllegalStateException` |
-| ASR | `DashScopeAsrEngine`（`StreamingAsrEngine`） | 百炼 OpenAI 兼容 `/compatible-mode/v1/chat/completions`，`input_audio` Data URI（`data:audio/wav;base64,...`）+ 顶层 `asr_options` | 否 | 需要外网可达百炼 | 非流式 `stream:false` 解析 `message.content`（兼容 String/List/内嵌 JSON 字符串）；流式 `stream:true` 读 SSE `delta.content` 增量累计发 `partialTranscript` 快照，段末发 `finalTranscript`；Base64 编码后超 10MB 防御报错 |
-| ASR | `QwenRealtimeAsrEngine`（`StreamingAsrEngine`） | **千问 WebSocket 实时 ASR**（默认 `qwen3-asr-flash-realtime`，`/api-ws/v1/realtime?model=...`），JDK `WebSocket` | 否 | 需要外网可达百炼 WS | `session.update`→`session.updated` 握手；PCM 自动重采样到 `sample-rate`（默认 16k）按 100ms 发 `input_audio_buffer.append`；`manual` 模式每段发 `commit`，`server_vad` 模式用 `turn_detection` 由服务端切句；partial 取 `text+stash`，final 取 `transcript`，`session.finish`→`session.finished` 完成并关连接 |
-| ASR | `ParaformerWsAsrEngine`（`StreamingAsrEngine`） | **Paraformer / Fun-ASR 双工 WebSocket ASR**（`/api-ws/v1/inference`，`task:"asr", function:"recognition"`） | 否 | 需要外网可达百炼 WS | `run-task`（必带 `payload.input:{}`）→ 等 `task-started` → 发送 **二进制帧** PCM16（自动重采样）→ `finish-task` → 等 `task-finished`；`sentence_end` 映射 final/partial，`heartbeat` 忽略；可选 `realtime-pacing` 节流 |
+| ASR | `OpenAiAsrEngine` | OpenAI 兼容 `POST /v1/audio/transcriptions`（multipart/form-data，`file` 字段用 `WavFile.toBytes` 打 WAV，`response_format=json`） | 否 | 需要 ASR 服务可达 | `api-key` 可空（非空发 Bearer，兼容本地网关）；HTTP 200 取 `text` 返回 `strip()`；非 200 抛带状态码与服务端 message 的 `IllegalStateException`；覆写 3 参 `transcribe` 支持真正中止底层 HTTP |
+| ASR | `DashScopeAsrEngine`（`StreamingAsrEngine`） | 百炼 OpenAI 兼容 `/compatible-mode/v1/chat/completions`，`input_audio` Data URI（`data:audio/wav;base64,...`）+ 顶层 `asr_options` | 否 | 需要外网可达百炼 | 非流式 `stream:false` 解析 `message.content`（兼容 String/List/内嵌 JSON 字符串）并覆写 3 参 `transcribe` 支持取消中止底层 HTTP；流式 `stream:true` 读 SSE `delta.content` 增量累计发 `partialTranscript` 快照，段末发 `finalTranscript`；Base64 编码后超 10MB 防御报错 |
+| ASR | `QwenRealtimeAsrEngine`（`StreamingAsrEngine`） | **千问 WebSocket 实时 ASR**（默认 `qwen3-asr-flash-realtime`，`/api-ws/v1/realtime?model=...`），JDK `WebSocket` | 否 | 需要外网可达百炼 WS | `session.update`→`session.updated` 握手；PCM 自动重采样到 `sample-rate`（默认 16k）按 100ms 发 `input_audio_buffer.append`；`manual`（默认）每段发 `commit`（`turn_detection=null`），`server_vad` 用 `turn_detection` 服务端切句；partial 取 `text+stash`，final 取 `transcript`；支持 `StreamingAsrSession` 同 session 多轮复用（`close()` 释放连接） |
+| ASR | `ParaformerWsAsrEngine`（`StreamingAsrEngine`） | **Paraformer / Fun-ASR 双工 WebSocket ASR**（`/api-ws/v1/inference`，`task:"asr", function:"recognition"`） | 否 | 需要外网可达百炼 WS | `run-task`（必带 `payload.input:{}`）→ 等 `task-started` → 发送 **二进制帧** PCM16（自动重采样）→ `finish-task` → 等 `task-finished`；`sentence_end` 映射 final/partial，`heartbeat` 忽略；可选 `realtime-pacing` 节流；支持 `StreamingAsrSession` 一条 WS 串行多任务复用（每轮新 `task_id`） |
 | TTS | `OpenAiTtsEngine` | OpenAI 兼容 `POST /v1/audio/speech`（OpenAI、SiliconFlow、自部署 Kokoro/Speaches 网关） | 否 | 需要 TTS 服务可达 | `response-format="mp3"`（默认，`outputEncoding="mp3"`）或 `"pcm"`（24kHz 裸 PCM16，`outputEncoding="pcm16"`）；支持 `instructions`、`speed` 与 `extra-body`；`ofInputStream` 8192B 边收边发，`cancel()` 关流 |
 | TTS | `DashScopeTtsEngine` | 百炼 HTTP SSE（`X-DashScope-SSE: enable`），`qwen3-tts*` 走 `multimodal-generation/generation`，其它走 `SpeechSynthesizer`（`format=pcm`） | 否 | 需要外网可达百炼 | 恒输出 `pcm16`（Qwen3 固定 24kHz，SpeechSynthesizer 取 `sample-rate` 默认 24k）；解析 SSE `output.audio.data` Base64 经 `Pcm16Aligner` 偶数字节对齐下发；**忽略尾帧 `audio.url` 不重复下载**；非空错误 `code` 走 `onError` |
 | TTS | `QwenRealtimeTtsEngine` | **千问 WebSocket 实时 TTS**（默认 `qwen3-tts-flash-realtime`，`/api-ws/v1/realtime?model=...`），JDK `WebSocket` | 否 | 需要外网可达百炼 WS | 每次合成独立 WS：`session.update`（`voice`/`mode`/`language_type`/`response_format`/`sample_rate` 等）→ `session.updated` → 链式保序发 `input_text_buffer.append`/`commit`/`session.finish`；`response.audio.delta` 解码实时下发，`session.finished` 完成，`error` 走 `onError`；支持 `instructions`（instruct 模型） |

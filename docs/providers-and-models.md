@@ -9,6 +9,7 @@
 - [LLM 供应商与模型](#llm-供应商与模型)
 - [ASR 供应商与模型（HTTP 与 WebSocket）](#asr-供应商与模型http-与-websocket)
 - [TTS 供应商与模型（HTTP/SSE 与 WebSocket）](#tts-供应商与模型httpsse-与-websocket)
+- [Embedding 供应商与模型](#embedding-供应商与模型)
 - [标点恢复后处理](#标点恢复后处理)
 - [完整可运行配置模板](#完整可运行配置模板)
 - [Java 编程式直接使用](#java-编程式直接使用)
@@ -167,6 +168,7 @@ URL 自动补全规则（`StreamingHttpSupport.resolveEndpoint`）：去尾部 `
 - `StreamingAsrEngine.transcribe(Publisher<SpeechSegment>)` 对每段用 `stream:true` SSE 读取：官方示例为 `fullContent += delta.content`（增量片段），客户端把累计文本作为 `PARTIAL_TRANSCRIPT` 快照发出，段末发一次 `FINAL_TRANSCRIPT`。
 - 音频无需公网 OSS URL，本地 PCM 直接转 WAV Base64 Data URI；编码后超过官方 10MB 上限时给出中文报错提示先切短句。单段 `stream:false` 不携带 `stream_options`（官方禁止非流式携带该参数）。
 - 这是“VAD 切句后上传整段音频、文本流式返回”，**不是边录边传**；真正的实时音频流式上行请用下面的 WebSocket ASR。
+- **可取消/可限时重载 `transcribe(segment, timeout, cancelled)`**：`OpenAiAsrEngine`（含 `openai-asr`/`groq-asr`/`siliconflow-asr` 预设）与 `DashScopeAsrEngine` 已覆写，走 `HttpClient.sendAsync` 异步请求——`timeout` 到期或 `cancelled` 返回 `true` 时取消在途 exchange 立即关闭底层 HTTP 连接与响应流（抛 `IllegalStateException`），适合下游 barge-in/外护栏场景；请求前已 `cancelled` 直接抛异常不发请求。其它未覆写的 `AsrEngine` 默认委托旧 `transcribe(segment)`。旧 `transcribe(segment)` 仍走原 `timeout-seconds` 同步路径不变。
 
 ### 2. 千问 Qwen WebSocket 实时 ASR（`dashscope-realtime-asr`）
 
@@ -214,9 +216,10 @@ URL 自动补全规则（`StreamingHttpSupport.resolveEndpoint`）：去尾部 `
   - `conversation.item.input_audio_transcription.completed`：取 `transcript` 发 `TranscriptEvent.finalTranscript`；
   - `session.finished`：正常结束 `onComplete()` 并发送 Close(1000) 断开连接；
   - `error`：解析 `error.code` / `error.message` 触发一次 `onError`。
-- 两种调用方式都支持：
+- 三种调用方式都支持：
   - `transcribe(SpeechSegment)`：开一条短连接识别一段（供 `VoicePipeline` 直接调用，1 段 1 次 commit → 1 个 final）；
-  - `transcribe(Publisher<SpeechSegment>)`：复用一条长连接连续识别上游多段语音（`manual` 每段 commit 输出各自 final，`server_vad` 由服务端自动切句输出 final），适合流式字幕/会议转写。
+  - `transcribe(Publisher<SpeechSegment>)`：复用一条长连接连续识别上游多段语音（`manual` 每段 commit 输出各自 final，`server_vad` 由服务端自动切句输出 final），适合流式字幕/会议转写；
+  - **`StreamingAsrSession`（`supportsStreamingSession()=true`）**：`openStreamingSession(listener[, onError])` 打开一次连接并只做一次 `session.update` 握手，保持 session 不提前 `session.finish`，可跨任意多句重复 `push`/`endSegment`（或 `pushSegment`）连续识别，`close()` 幂等释放 WS。适合每轮只拿到 `AsrEngine`、不方便构造上游 `Publisher` 流式生命周期的服务端会话场景。
 
 ### 3. Paraformer / Fun-ASR 双工 WebSocket ASR（`dashscope-ws-asr`）
 
@@ -227,12 +230,15 @@ URL 自动补全规则（`StreamingHttpSupport.resolveEndpoint`）：去尾部 `
 - 流程：发送 `run-task`（`header` 含 `action:"run-task"`、`task_id` 为 32 位 UUID hex、`streaming:"duplex"`；`payload` 含 `task_group:"audio"`、`task:"asr"`、`function:"recognition"`、`model`、`parameters` 与**必带的非空对象 `input:{}`**——缺少 `payload.input` 会被官方网关直接拒绝）→ 收 `task-started` → 持续发送二进制 PCM16 帧 → 上游结束发 `finish-task`（`payload.input={}`）→ 收齐结果收到 `task-finished` 后 `onComplete`。
 - 参数键：`sample-rate`（默认 `16000`）、`language`（非空写 `parameters.language_hints`）、`realtime-pacing`（默认 `false`：尽快发送；`true` 按音频真实时长节流，适合文件模拟实时流）、`extra-parameters`（Map 合并进 `parameters`，可传 `semantic_punctuation_enabled`、`max_sentence_silence`、`disfluency_removal_enabled` 等官方参数；`format`/`sample_rate`/`language_hints` 由引擎保护一致）、`workspace-id`、`connect-timeout-seconds`（15）、`timeout-seconds`（120）。
 - 结果映射：`payload.output.sentence` 若 `heartbeat=true` 忽略；`sentence_end=false` 发 `PARTIAL_TRANSCRIPT`，`sentence_end=true` 发 `FINAL_TRANSCRIPT`；`task-failed` 按 `header.error_code` / `header.error_message` 触发 `onError`。
+- **`StreamingAsrSession`（`supportsStreamingSession()=true`）**：按 DashScope 官方串行多任务复用能力在**同一条 WS 连接**上跨轮识别——每轮切句用**新 `task_id`** 发 `run-task`，发 `finish-task` 后**等收到 `task-finished` 才开启下一轮**（严格串行不并发），无需每句重连握手。遵守官方连接约束：`task-failed` 后连接不可复用（会话立即关闭、pending future 异常完成并回调一次 `onError`）；`task-finished` 后空闲约 60s 服务端会自动断开空闲连接（`onClosed` 使 `isOpen()` 变 `false`）。因此每轮开始前建议检查 `session.isOpen()`，`false` 时重新 `openStreamingSession` 建会话。
 
 ---
 
 ## TTS 供应商与模型（HTTP/SSE 与 WebSocket）
 
 所有 TTS 都实现 `StreamingTtsEngine`，`outputEncoding()` 只返回 `"pcm16"`（裸小端 16bit PCM）或 `"mp3"`，保证 `PcmTtsEngine.ensurePcm` 能够 100% 正确解码与重采样。
+
+> **`synthesizeStream` 粒度与取消契约**：`Flow.Publisher<byte[]>` 的块粒度与首块延迟取决于底层模型与协议——非流式模型（或先整句生成再分块传输的服务端）可能整句完成后才回调一次 `onNext`，**HTTP chunked / SSE 分块传输不等于模型流式生成**。调用 `Subscription.cancel()` 时实现会尽快中止上游 HTTP/WS 读取：HTTP TTS（`openai-tts`、`dashscope-tts`、`volcengine-tts`）取消在途 `sendAsync` exchange 并关闭响应流（同时取消空闲看门狗定时器，等响应头阶段取消同样立即中止）；WS TTS（`dashscope-realtime-tts`、`dashscope-ws-tts`）立即 `ws.abort()` 断开连接；取消后不再发 `onNext`/`onComplete`/`onError`。
 
 ### 1. HTTP / SSE TTS
 
@@ -311,6 +317,22 @@ URL 自动补全规则（`StreamingHttpSupport.resolveEndpoint`）：去尾部 `
 参数键：`model`（默认 `cosyvoice-v3-flash`）、`voice`（默认 `longanyang`，`options.voice` 单次可覆盖）、`format`（默认 `pcm` 输出 `pcm16`；`mp3` 输出 `mp3`）、`sample-rate`（默认 `24000`；旧版模型如需 `22050` 可配置）、`volume`（默认 `50`）、`rate`（语速倍率默认 `1.0`）、`pitch`（音调倍率默认 `1.0`）、`enable-ssml`（默认 `false`；`true` 时 `text_type` 可经 `extra-parameters` 配 `SSML`，本客户端每条任务只发一条 `continue-task` 满足官方“开启 SSML 只允许一条文本”约束）、`extra-parameters`（合并进 `parameters`，如 `instruction` 等）、`workspace-id`、`connect-timeout-seconds`（15）、`timeout-seconds`（120）。
 
 流程：连接打开后发送 `run-task`（`header.action="run-task"`、`task_id` 为 32 位 hex、`streaming="duplex"`；`payload` 含 `task_group:"audio"`、`task:"tts"`、`function:"SpeechSynthesizer"`、`model`、`parameters:{text_type:"PlainText", voice, format, sample_rate, volume, rate, pitch, enable_ssml, ...}`、`input:{}`）→ 收到 `task-started` 后严格串行链式发送一条 `continue-task`（`payload.input.text`）与 `finish-task`（`payload.input={}`）→ 服务端通过 **WebSocket 二进制帧**持续发送音频（`onBinary` 直接下发，PCM 模式做偶数字节对齐），TCP 与 JDK WebSocket 顺序保证所有音频二进制帧先于 `task-finished` 文本帧到达 → 收到 `task-finished` 完成并关闭连接；`task-failed`（`header.error_code` / `header.error_message`）触发 `onError`。
+
+---
+
+## Embedding 供应商与模型
+
+Embedding 引擎实现 `io.github.lincanyitse.telafati.rag.EmbeddingEngine`（`tela-fati-rag` 零依赖 SPI），由 `ProviderEngineFactory.createEmbedding(ProviderSpec)` 按 `type`/`preset` 创建，供应商 `type` 清单以 `ProviderEngineFactory.embeddingTypes()` 为准。**本轮仅库层提供，未加 Spring Boot starter 自动装配与 `tela.fati.*` 配置项**（详见 [rag-and-embeddings.md](rag-and-embeddings.md)）。
+
+| `type`（别名） | 实现类 | 协议与端点 | 默认 `base-url` | 默认 `model` | `api-key` | 专有参数键 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `openai-embedding` | `OpenAiEmbeddingEngine` | OpenAI 兼容 `POST /v1/embeddings`，请求 `model`/`input`/`encoding_format:"float"`/可选 `dimensions`，响应 `data[].embedding` float 数组 | `https://api.openai.com` | `text-embedding-3-small` | 必填 | `dimensions`（仅 `>0` 下发）、`extra-body` |
+| `ollama-embedding`（`ollama-embed`） | `OllamaEmbeddingEngine` | Ollama 原生 `POST /api/embed`（需 0.2.x+），请求 `model`/`input`，响应 `embeddings[][]` | `http://localhost:11434` | `nomic-embed-text`（可改 `bge-m3` 等） | 无需 | `model`（其余见通用键） |
+| `dashscope-embedding`（`qwen-embedding`、`aliyun-embedding`） | `OpenAiEmbeddingEngine` | 百炼 OpenAI 兼容 `POST /embeddings` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `text-embedding-v4`（兼容 `text-embedding-v3`） | 必填 | `dimensions`、`extra-body` |
+| `volcengine-embedding`（`ark-embedding`、`doubao-embedding`） | `OpenAiEmbeddingEngine` | 火山方舟 OpenAI 兼容 `POST /api/v3/embeddings` | `https://ark.cn-beijing.volces.com/api/v3` | 必填（模型 ID / 接入点 ID，如 `doubao-embedding-large-text-240915`） | 必填 | `dimensions`、`extra-body` |
+| `hunyuan-embedding`（`tencent-embedding`） | `OpenAiEmbeddingEngine` | 腾讯混元 OpenAI 兼容 `POST /v1/embeddings` | `https://api.hunyuan.cloud.tencent.com/v1` | `hunyuan-embedding` | 必填 | `dimensions`、`extra-body` |
+
+通用参数键（全部 Embedding 类型）：`type`/`preset`/`base-url`/`api-key`/`timeout-seconds`（默认 60）/`connect-timeout-seconds`/`strict-keys`/`model`/`dimensions`/`extra-body`。`dimensions` 仅在 `> 0` 时透传（仅部分模型支持，不支持时由服务端报错）；`extra-body` 合并进请求顶层且不覆盖 `model`/`input`/`encoding_format`/`dimensions`。`OpenAiEmbeddingEngine` 与 `OllamaEmbeddingEngine` 对空文本直接返回空向量不发请求；错误信息不含 Key/Authorization。
 
 ---
 
@@ -407,7 +429,7 @@ tela:
       api-key: ${XIAOZHI_SERVER_API_KEY:}
 ```
 
-> **为什么上面 ASR 的 `mode` 用 `manual`**：`VoicePipeline` 已经用 `VadEngine` 切好完整语音段后调用 `asr.transcribe(segment)`，`manual` 模式每段发 `commit` 能立即触发定稿返回，不会多等 `server_vad` 的 `silence_duration_ms` 静音窗口。若你的业务自己喂原始音频流给 `asr.transcribe(Publisher)` 且不前置 VAD，则可改 `mode: server_vad`（服务端 VAD 推荐 `vad-threshold: 0.2`、`silence-duration-ms: 400~800`）。
+> **外层 VAD 已用 VAD 切好完整 `SpeechSegment` 时的推荐配置（避免双层 VAD 互相截断）**：保持 **`mode: manual`**（当前默认，下发 `turn_detection: null`）即可。`vad-threshold`（默认 `0.2`）与 `silence-duration-ms`（默认 `800`）**只在 `mode: server_vad` 下生效**，`manual` 模式下不会发给服务端也不起作用，保持默认值即可（本引擎代码与工厂默认 `mode` 本来就是 `manual`，并非默认开启内层 VAD）。`manual` 下 `transcribe(SpeechSegment)` 或会话 `endSegment()` 每段发一次 `input_audio_buffer.commit`，服务端立即定稿返回 final，**不会额外等 `silence-duration-ms` 静音窗口**，也不会被内层 VAD 二次切句截断句尾；若外层已经做服务端 VAD 切句却叠加 `mode: server_vad`，两层 VAD 既会叠加静音判停延迟（多等 `silence-duration-ms`），也可能在内层阈值下提前触发 final 把一句拆成两段。只有不把切句交给外层 VAD、直接给 ASR 喂连续原始音频流时，才用 `mode: server_vad`（服务端 VAD 推荐 `vad-threshold: 0.2`、`silence-duration-ms: 400~800`；此时 `StreamingAsrSession.endSegment()` 不发 `commit`，只等待服务端下一次 `.completed`）。
 
 ### 组合 B：阿里 Qwen 全家桶（百炼 LLM + 百炼 HTTP ASR + CosyVoice WS TTS）+ 本地标点恢复
 
@@ -609,6 +631,7 @@ WS 事件协议客户端同样支持单次 `options` 微调：
 - **流式中间结果的标点恢复**：标点恢复只对 `AsrEngine.transcribe(SpeechSegment)` 完整句结果生效，不对跨句滚动的流式 partial 结果做重排。
 - **`AnthropicLlmEngine` / `OllamaLlmEngine` 的原生 `ToolCallEvent` 桥接与 Anthropic 原生图像块转换**：工具事件与 `images` 多模态组装当前在 `OpenAiLlmEngine` 落地；Anthropic/Ollama 可继续使用文本对话与各自 `extraBody`。
 - **MiniMax `/v1/t2a_v2` 等非 OpenAI/SSE 形状的私有 REST 协议**：如有 OpenAI 兼容桥接网关，可用 `type: openai-tts` / `openai-llm` 配 `base-url` 直接接入。
+- **厂商托管知识库客户端（阿里云百炼知识库、火山知识库、腾讯云知识引擎等）与 HTTP Rerank 客户端（DashScope `gte-rerank`、Cohere/Jina `/v1/rerank`）**：本轮只在 `tela-fati-rag` 预留 `KnowledgeBase`/`Reranker` SPI 与本地混合重排（`HybridKnowledgeBase`/`WeightedReranker`），厂商私有检索/Rerank 客户端后续可按 SPI 接入。
 
 ---
 

@@ -65,6 +65,7 @@ tela-fati-vad/                VadEngine / StreamingVadEngine / KeywordSpotter SP
 tela-fati-asr/                AsrEngine / StreamingAsrEngine SPI（纯接口）
 tela-fati-llm/                LlmEngine / StreamingLlmEngine SPI（纯接口）
 tela-fati-tts/                TtsEngine / StreamingTtsEngine SPI（纯接口）
+tela-fati-rag/                EmbeddingEngine / VectorStore / Reranker / KnowledgeBase SPI + TextChunker / KeywordIndex / InMemoryVectorStore / HybridKnowledgeBase / WeightedReranker（零第三方依赖）
 tela-fati-codec/              JNA 绑定、NativeAudio 加载器、Opus/MP3/Speex/WAV、重采样、预处理、Ogg 封装解封装
 tela-fati-local/              本地/HTTP 引擎实现：sherpa-onnx VAD/ASR/TTS/KWS、Ollama、OpenAI 兼容 LLM、Edge TTS、PcmTtsEngine
 tela-fati-spring-boot-starter/ 自动装配、ChatSession、TelaFatiPipeline、VoicePipeline、WakeWordGate、Realtime 与 Xiaozhi 协议端点
@@ -72,7 +73,7 @@ tela-fati-examples/           6 个 CommandLineRunner 演示与 Spring Boot fat 
 ```
 
 **依赖铁律**：
-- `core`、`vad`、`asr`、`llm`、`tts`、`mqtt`：**零第三方运行时依赖**（测试依赖仅 JUnit；不允许引 Spring、Jackson、JNA；`mqtt` 不引 Netty/Lombok/slf4j，日志用 `System.Logger`，只做 MQTT 3.1.1 level 4）。
+- `core`、`vad`、`asr`、`llm`、`tts`、`rag`、`mqtt`：**零第三方运行时依赖**（测试依赖仅 JUnit；不允许引 Spring、Jackson、JNA；`mqtt` 不引 Netty/Lombok/slf4j，日志用 `System.Logger`，只做 MQTT 3.1.1 level 4）。
 - `codec`：仅依赖 `core` + `net.java.dev.jna:jna`。
 - `local`：依赖 SPI + `codec` + `sherpa-onnx-jvm`（及按 OS profile 引入的 sherpa native jar）；HTTP 一律用 JDK `java.net.http.HttpClient`（SSE 用 `BodyHandlers.ofInputStream`），**不引第三方 HTTP 客户端，不引 Jackson**。JSON 用 `Json`。
 - `starter`：依赖 Spring Boot starter（`spring-boot-starter-websocket` 可传递 `webmvc`），`local` 与 `mqtt` 为 optional（通过 `@ConditionalOnClass(name = ...)` 字符串保护条件装配；涉及 optional 模块的 `@Bean` 返回 Spring 接口类型如 `SmartLifecycle`，配置类字段/构造器/`@Bean` 方法签名零 optional 类型）。协议 JSON 仍走自研 `Json`。

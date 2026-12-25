@@ -47,7 +47,8 @@ flowchart TB
         ASR["tela-fati-asr<br/>AsrEngine SPI"]
         LLM["tela-fati-llm<br/>LlmEngine SPI"]
         TTS["tela-fati-tts<br/>TtsEngine SPI"]
-        LOCAL["tela-fati-local<br/>sherpa-onnx / Ollama / OpenAI / EdgeTTS / PcmTtsEngine"]
+        RAG["tela-fati-rag<br/>EmbeddingEngine / VectorStore / Reranker / HybridKnowledgeBase"]
+        LOCAL["tela-fati-local<br/>sherpa-onnx / Ollama / OpenAI / EdgeTTS / PcmTtsEngine / EmbeddingEngine"]
     end
 
     subgraph CODEC["音频底座 · tela-fati-codec"]
@@ -75,12 +76,13 @@ flowchart TB
     VP --> VAD & ASR & TP
     TP --> LLM & TTS
     ST --> CS
-    LOCAL --> VAD & ASR & LLM & TTS
+    LOCAL --> VAD & ASR & LLM & TTS & RAG
     LOCAL --> CODEC
     VAD --> COREM
     ASR --> COREM
     LLM --> COREM
     TTS --> COREM
+    RAG --> COREM
     JWRAP --> NA --> CAPI
     LOCAL -. "JNA / JNI 调 sherpa 自带库" .-> SHERPA
 ```
@@ -91,7 +93,7 @@ flowchart TB
 
 ## Maven 模块职责与依赖边界
 
-根项目 `io.github.lincanyitse:tela-fati-parent:1.0.0-rc1`（`pom` 聚合），包含 **11 个模块**（1 个 BOM + 10 个 JAR 模块）：
+根项目 `io.github.lincanyitse:tela-fati-parent:1.0.0-rc1`（`pom` 聚合），包含 **12 个模块**（1 个 BOM + 11 个 JAR 模块）：
 
 | 模块 | packaging | 生产环境编译依赖（不含 JDK 与 test 作用域） | 职责说明 |
 | --- | --- | --- | --- |
@@ -99,9 +101,10 @@ flowchart TB
 | `tela-fati-core` | `jar` | 无 | `TelaEngine`、事件模型（含 `ToolCallEvent`）、`Pcm16`/`PcmFrames`/`SpeechSegment`/`WavFile`、麦克风/扬声器、`FlowPublishers`/`FlowCollectors`、`SentenceSplitter`、`Json` |
 | `tela-fati-mqtt` | `jar` | 无（纯 JDK 网络与加密，测试仅 JUnit） | 自研 MQTT 3.1.1 报文编解码（`mqtt.codec`）、内嵌 Broker（`mqtt.broker`）与客户端（`mqtt.client`）、通配符匹配 `MqttTopics`（零第三方运行时依赖） |
 | `tela-fati-vad` | `jar` | `core` | `VadEngine`、`StreamingVadEngine`、`KeywordSpotter` SPI；零模型内置 `AdaptiveVadEngine`（能量 dB + 过零率 + 噪声底估计 + pre-roll 缓冲） |
-| `tela-fati-asr` | `jar` | `core` | `AsrEngine`（`transcribe(SpeechSegment)`）与 `StreamingAsrEngine`（`Flow` 流式转写接口） |
+| `tela-fati-asr` | `jar` | `core`（测试仅 JUnit） | `AsrEngine`（`transcribe(SpeechSegment)`，向后兼容新增 `default` 可取消重载与 `supportsStreamingSession`/`openStreamingSession`）、`StreamingAsrEngine`（`Flow` 流式转写接口）与 `StreamingAsrSession`（长连接多轮会话接口） |
 | `tela-fati-llm` | `jar` | `core` | `LlmEngine`、`StreamingLlmEngine`（`Flow.Publisher<TelaFatiEvent>` 输出 `LlmDeltaEvent` / `LlmDoneEvent`） |
 | `tela-fati-tts` | `jar` | `core` | `TtsEngine`、`StreamingTtsEngine`（声明 `outputEncoding()`、`outputSampleRate()`、`outputChannels()`） |
+| `tela-fati-rag` | `jar` | `core`（测试仅 JUnit） | RAG 检索底座：`EmbeddingEngine` / `VectorStore` / `Reranker` / `KnowledgeBase` SPI 与纯 Java 实现 `TextChunker`、`KeywordIndex`（中文 bigram + 英文词 TF-IDF）、`InMemoryVectorStore`（余弦）、`HybridKnowledgeBase`（向量 + 关键词混合）、`WeightedReranker`；零第三方运行时依赖。HTTP Embedding 引擎（`OpenAiEmbeddingEngine`、`OllamaEmbeddingEngine`）位于 `tela-fati-local` |
 | `tela-fati-codec` | `jar` | `core`、`net.java.dev.jna:jna` | JNA 绑定与原生加载、`OpusEncoder/Decoder`、`Mp3Encoder/Decoder`、`SpeexEncoder/Decoder`、`AudioResampler`、`PcmPreprocessor`、`OggOpusWriter/Reader`、JAR 内嵌 native 打包 |
 | `tela-fati-local` | `jar` | `core`、`vad`、`asr`、`llm`、`tts`、`codec`、`sherpa-onnx-jvm`、按 OS profile 的 `sherpa-onnx-native-lib-*` | sherpa-onnx 本地模型实现、`OllamaLlmEngine`、`OpenAiLlmEngine`、`EdgeTtsEngine`、`PcmTtsEngine`、`ModelFiles` |
 | `tela-fati-spring-boot-starter` | `jar` | `core`、`vad`、`asr`、`llm`、`tts`、`codec`、`spring-boot-starter`、`local`（optional）、`mqtt`（optional）、`spring-boot-starter-websocket`（optional）、`spring-boot-configuration-processor`（optional） | 自动装配、`TelaFatiProperties`、`ChatSession`、`TelaFatiPipeline`、`VoicePipeline`、`WakeWordGate`、`EngineSessionGuard`、Realtime 与 xiaozhi 协议端点（含 xiaozhi MQTT+UDP 可选网关） |

@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 新增（Added）
+
+- 新模块 `tela-fati-rag`（零第三方运行时依赖，仅依赖 `core`）：`EmbeddingEngine` / `VectorStore` / `Reranker` / `KnowledgeBase` SPI 与纯 Java 实现 `TextChunker`（复用 `SentenceSplitter` 切块 + overlap）、`KeywordIndex`（中文 bigram + 英文词 TF-IDF + 短语加权）、`InMemoryVectorStore`（余弦相似度，维度校验）、`HybridKnowledgeBase`（向量 + 关键词 weighted/RRF 融合、单路自动降级、可选 `Reranker`）、`WeightedReranker`、`HybridOptions`。
+- `tela-fati-local` 新增 HTTP Embedding 引擎：`OpenAiEmbeddingEngine`（OpenAI 兼容 `/v1/embeddings`，支持 `dimensions` 与批量、空文本不发请求、仅支持 float 数组并报可读错）、`OllamaEmbeddingEngine`（原生 `/api/embed`）；`ProviderEngineFactory` 新增 `EMBEDDING_ALIASES`、`embeddingTypes()` 与 `createEmbedding(ProviderSpec)`，预设覆盖 `openai-embedding`、`ollama-embedding`（`ollama-embed`）、`dashscope-embedding`（`qwen-embedding`/`aliyun-embedding`）、`volcengine-embedding`（`ark-embedding`/`doubao-embedding`）、`hunyuan-embedding`（`tencent-embedding`）。
+- 新增 `docs/rag-and-embeddings.md` 并同步 `README.md` / `docs/README.md` 导航、`docs/architecture.md` 模块表与 Mermaid（模块数 11→12）、`docs/providers-and-models.md` Embedding 章节、`CLAUDE.md` 与 `tela-fati-bom`。未加 Spring Boot starter 自动装配，不改变现有 LLM/ASR/TTS/协议默认行为。
+
+- `AsrEngine` 向后兼容新增 `default transcribe(SpeechSegment, Duration timeout, BooleanSupplier cancelled)`（默认委托旧 `transcribe(segment)`）；`OpenAiAsrEngine` 与 `DashScopeAsrEngine` 覆写为 `sendAsync` 异步请求，超时或 `cancelled=true` 时取消在途 exchange 立即中止底层 HTTP 连接并释放响应流，错误信息不泄露 `api-key`/`Authorization`。
+- 新增 `io.github.lincanyitse.telafati.asr.StreamingAsrSession` 长连接多轮流式会话接口（`push` / `endSegment` / `pushSegment` / `isOpen` / 幂等 `close`），并在 `AsrEngine` 新增 `default supportsStreamingSession()`（默认 `false`）与 `default openStreamingSession(...)`。`ParaformerWsAsrEngine`（串行多任务新 `task_id` 复用同一 WS）与 `QwenRealtimeAsrEngine`（同 session 多次 `commit` 复用同一 WS）已实现，跨句复用连接避免重复建连握手。
+
+### 变更（Changed）
+
+- `StreamingTtsEngine` Javadoc 明确 `synthesizeStream` 块粒度与首块延迟取决于底层模型（HTTP chunked 不等于模型流式）及 `Subscription.cancel()` 应尽快中止上游读取的契约（仅注释澄清，不改签名与正常路径行为）。
+- `StreamingHttpSupport.openCheckedStream` 改为 `sendAsync` 并在等待前绑定取消 closer，取消时同时取消在途请求与 `IdleTimeoutInputStream` 看门狗定时器（修复 HTTP TTS/流式调用在等响应头阶段 `cancel()` 不中止底层连接、以及看门狗定时器残留）；`QwenRealtimeTtsEngine`、`CosyVoiceWsTtsEngine` 的 `ws.abort()` closer 提前到建连前绑定。既有 `transcribe` 与 `synthesizeStream` 默认行为均不改变。
+
 ## [1.0.0-rc1] - 2026-12-24
 
 首个预发布候选。在既有自研内核之上完成稳定化：首次使用与首次 CI 会碰到的问题、跨平台构建，以及发布产物中的许可证文本。
