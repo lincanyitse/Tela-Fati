@@ -8,11 +8,13 @@ import io.github.lincanyitse.telafati.audio.SpeechSegment;
 import io.github.lincanyitse.telafati.config.ProviderSpec;
 import io.github.lincanyitse.telafati.json.Json;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
+import io.github.lincanyitse.telafati.rag.EmbeddingEngine;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -313,5 +315,126 @@ class ProviderEngineFactoryTest {
         assertTrue(delegateClosed.get());
         assertTrue(restorerClosed.get());
         assertFalse(decorated.isRunning());
+    }
+
+    @Test
+    void embeddingFactorySupportsProtocolsAndCloudPresetsWithTypeList() {
+        List<String> types = ProviderEngineFactory.embeddingTypes();
+        for (String t :
+                List.of(
+                        "openai-embedding",
+                        "ollama-embedding",
+                        "ollama-embed",
+                        "dashscope-embedding",
+                        "qwen-embedding",
+                        "aliyun-embedding",
+                        "volcengine-embedding",
+                        "ark-embedding",
+                        "doubao-embedding",
+                        "hunyuan-embedding",
+                        "tencent-embedding")) {
+            assertTrue(types.contains(t), "embeddingTypes 应包含 " + t);
+        }
+
+        try (EmbeddingEngine e =
+                ProviderEngineFactory.createEmbedding(
+                        new ProviderSpec(
+                                "oe",
+                                mapOf(
+                                        "type",
+                                        "openai-embedding",
+                                        "api-key",
+                                        "k",
+                                        "dimensions",
+                                        128)))) {
+            assertInstanceOf(OpenAiEmbeddingEngine.class, e);
+            assertEquals(128, e.dimensions());
+        }
+        try (EmbeddingEngine e =
+                ProviderEngineFactory.createEmbedding(
+                        new ProviderSpec("ol", mapOf("type", "ollama-embed", "model", "bge-m3")))) {
+            assertInstanceOf(OllamaEmbeddingEngine.class, e);
+            assertEquals(-1, e.dimensions());
+        }
+        try (EmbeddingEngine e =
+                ProviderEngineFactory.createEmbedding(
+                        new ProviderSpec("ds", mapOf("type", "qwen-embedding", "api-key", "k")))) {
+            assertInstanceOf(OpenAiEmbeddingEngine.class, e);
+        }
+        try (EmbeddingEngine e =
+                ProviderEngineFactory.createEmbedding(
+                        new ProviderSpec(
+                                "ark",
+                                mapOf(
+                                        "type",
+                                        "ark-embedding",
+                                        "api-key",
+                                        "k",
+                                        "model",
+                                        "doubao-embedding-large-text-240915")))) {
+            assertInstanceOf(OpenAiEmbeddingEngine.class, e);
+        }
+        try (EmbeddingEngine e =
+                ProviderEngineFactory.createEmbedding(
+                        new ProviderSpec(
+                                "hy", mapOf("type", "tencent-embedding", "api-key", "k")))) {
+            assertInstanceOf(OpenAiEmbeddingEngine.class, e);
+        }
+    }
+
+    @Test
+    void embeddingFactoryValidationIsChineseAndNeverLeaksKey() {
+        IllegalArgumentException missingKey =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                ProviderEngineFactory.createEmbedding(
+                                        new ProviderSpec(
+                                                "my-emb", mapOf("type", "dashscope-embedding"))));
+        assertTrue(missingKey.getMessage().contains("tela.fati.providers.my-emb.api-key"));
+        assertFalse(missingKey.getMessage().contains("sk-secret-value"));
+
+        IllegalArgumentException volcModel =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                ProviderEngineFactory.createEmbedding(
+                                        new ProviderSpec(
+                                                "ark",
+                                                mapOf(
+                                                        "type",
+                                                        "volcengine-embedding",
+                                                        "api-key",
+                                                        "sk-secret-value"))));
+        assertTrue(volcModel.getMessage().contains("model"));
+        assertFalse(volcModel.getMessage().contains("sk-secret-value"));
+
+        IllegalArgumentException unknown =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                ProviderEngineFactory.createEmbedding(
+                                        new ProviderSpec("bad", mapOf("type", "nope"))));
+        assertTrue(unknown.getMessage().contains("openai-embedding"));
+        assertTrue(unknown.getMessage().contains("ollama-embedding"));
+
+        IllegalArgumentException strictTypo =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                ProviderEngineFactory.createEmbedding(
+                                        new ProviderSpec(
+                                                "t",
+                                                mapOf(
+                                                        "type",
+                                                        "openai-embedding",
+                                                        "api-key",
+                                                        "sk-secret-value",
+                                                        "dimensionz",
+                                                        128,
+                                                        "strict-keys",
+                                                        true))));
+        assertTrue(strictTypo.getMessage().contains("dimensionz"));
+        assertFalse(strictTypo.getMessage().contains("sk-secret-value"));
     }
 }

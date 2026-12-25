@@ -3,6 +3,7 @@ package io.github.lincanyitse.telafati.local;
 import io.github.lincanyitse.telafati.asr.AsrEngine;
 import io.github.lincanyitse.telafati.config.ProviderSpec;
 import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
+import io.github.lincanyitse.telafati.rag.EmbeddingEngine;
 import io.github.lincanyitse.telafati.tts.StreamingTtsEngine;
 import java.net.http.HttpClient;
 import java.time.Duration;
@@ -17,7 +18,8 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * 供应商统一工厂：按 {@link ProviderSpec} 中的 {@code type}（或同义字段 {@code preset}）创建 LLM / ASR / TTS 引擎。
+ * 供应商统一工厂：按 {@link ProviderSpec} 中的 {@code type}（或同义字段 {@code preset}）创建 LLM / ASR / TTS /
+ * Embedding 引擎。
  *
  * <p>设计约定：
  *
@@ -49,6 +51,7 @@ public final class ProviderEngineFactory {
     private static final Map<String, String> LLM_ALIASES = new LinkedHashMap<>();
     private static final Map<String, String> ASR_ALIASES = new LinkedHashMap<>();
     private static final Map<String, String> TTS_ALIASES = new LinkedHashMap<>();
+    private static final Map<String, String> EMBEDDING_ALIASES = new LinkedHashMap<>();
 
     static {
         LLM_ALIASES.put("openai", "openai");
@@ -93,6 +96,18 @@ public final class ProviderEngineFactory {
         TTS_ALIASES.put("volcengine-tts", "volcengine-tts");
         TTS_ALIASES.put("volc-tts", "volcengine-tts");
         TTS_ALIASES.put("doubao-tts", "volcengine-tts");
+
+        EMBEDDING_ALIASES.put("openai-embedding", "openai-embedding");
+        EMBEDDING_ALIASES.put("ollama-embedding", "ollama-embedding");
+        EMBEDDING_ALIASES.put("ollama-embed", "ollama-embedding");
+        EMBEDDING_ALIASES.put("dashscope-embedding", "dashscope-embedding");
+        EMBEDDING_ALIASES.put("qwen-embedding", "dashscope-embedding");
+        EMBEDDING_ALIASES.put("aliyun-embedding", "dashscope-embedding");
+        EMBEDDING_ALIASES.put("volcengine-embedding", "volcengine-embedding");
+        EMBEDDING_ALIASES.put("ark-embedding", "volcengine-embedding");
+        EMBEDDING_ALIASES.put("doubao-embedding", "volcengine-embedding");
+        EMBEDDING_ALIASES.put("hunyuan-embedding", "hunyuan-embedding");
+        EMBEDDING_ALIASES.put("tencent-embedding", "hunyuan-embedding");
     }
 
     private ProviderEngineFactory() {}
@@ -122,6 +137,16 @@ public final class ProviderEngineFactory {
      */
     public static List<String> ttsTypes() {
         return Collections.unmodifiableList(new ArrayList<>(new TreeSet<>(TTS_ALIASES.keySet())));
+    }
+
+    /**
+     * 返回全部支持的 Embedding type/别名列表（排序后不可变）。
+     *
+     * @return 支持的 type 名集合
+     */
+    public static List<String> embeddingTypes() {
+        return Collections.unmodifiableList(
+                new ArrayList<>(new TreeSet<>(EMBEDDING_ALIASES.keySet())));
     }
 
     /**
@@ -613,6 +638,64 @@ public final class ProviderEngineFactory {
             default -> throw unknownType(spec, rawType, "TTS", ttsTypes());
         }
     }
+
+    /**
+     * 创建 Embedding 向量化引擎。支持 OpenAI 兼容 {@code /embeddings}（{@code openai-embedding}）与 Ollama 原生
+     * {@code /api/embed}（{@code ollama-embedding}），以及阿里云百炼 {@code text-embedding-v3/v4}、火山方舟、腾讯混元等
+     * OpenAI 兼容 {@code /embeddings} 的供应商预设别名。
+     *
+     * @param spec 供应商参数视图
+     * @return 向量化引擎实例
+     */
+    public static EmbeddingEngine createEmbedding(ProviderSpec spec) {
+        String rawType = resolveType(spec, embeddingTypes());
+        String kind = EMBEDDING_ALIASES.get(rawType);
+        if (kind == null) throw unknownType(spec, rawType, "Embedding", embeddingTypes());
+
+        Set<String> allowed = normKeys(COMMON_KEYS, "model", "dimensions", "extra-body");
+        checkUnknownKeys(spec, allowed);
+        Duration timeout = Duration.ofSeconds(spec.getLong("timeout-seconds", 60));
+
+        if ("ollama-embedding".equals(kind)) {
+            String baseUrl = spec.getString("base-url", OllamaEmbeddingEngine.DEFAULT_BASE_URL);
+            String model = spec.getString("model", OllamaEmbeddingEngine.DEFAULT_MODEL);
+            return new OllamaEmbeddingEngine(baseUrl, model, httpClientFor(spec), timeout);
+        }
+
+        // kind 必为 EMBEDDING_ALIASES 的 OpenAI 兼容预设之一；volcengine 模型缺省为 null 表示必须显式配置
+        EmbeddingPreset preset = EMBEDDING_PRESETS.get(kind);
+        if (preset == null) throw unknownType(spec, rawType, "Embedding", embeddingTypes());
+        String baseUrl = spec.getString("base-url", preset.defaultBaseUrl());
+        String model =
+                preset.defaultModel() != null
+                        ? spec.getString("model", preset.defaultModel())
+                        : spec.requireString(
+                                "model", "模型 ID（如 doubao-embedding-large-text-240915 或接入点 ID）");
+        return new OpenAiEmbeddingEngine(
+                baseUrl,
+                requireApiKey(spec),
+                model,
+                spec.getInt("dimensions", -1),
+                spec.getMap("extra-body"),
+                httpClientFor(spec),
+                timeout);
+    }
+
+    private record EmbeddingPreset(String defaultBaseUrl, String defaultModel) {}
+
+    private static final Map<String, EmbeddingPreset> EMBEDDING_PRESETS =
+            Map.of(
+                    "openai-embedding",
+                    new EmbeddingPreset(
+                            OpenAiEmbeddingEngine.DEFAULT_BASE_URL,
+                            OpenAiEmbeddingEngine.DEFAULT_MODEL),
+                    "dashscope-embedding",
+                    new EmbeddingPreset(DashScopeAsrEngine.DEFAULT_BASE_URL, "text-embedding-v4"),
+                    "volcengine-embedding",
+                    new EmbeddingPreset("https://ark.cn-beijing.volces.com/api/v3", null),
+                    "hunyuan-embedding",
+                    new EmbeddingPreset(
+                            "https://api.hunyuan.cloud.tencent.com/v1", "hunyuan-embedding"));
 
     private static String resolveType(ProviderSpec spec, List<String> supported) {
         String t = spec.getString("type", spec.getString("preset", ""));

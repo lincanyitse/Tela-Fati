@@ -26,6 +26,7 @@
         <module>tela-fati-asr</module>
         <module>tela-fati-llm</module>
         <module>tela-fati-tts</module>
+        <module>tela-fati-rag</module>
         <module>tela-fati-codec</module>
         <module>tela-fati-local</module>
         <module>tela-fati-spring-boot-starter</module>
