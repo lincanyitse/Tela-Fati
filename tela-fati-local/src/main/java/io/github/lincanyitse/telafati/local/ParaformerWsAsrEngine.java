@@ -1,6 +1,7 @@
 package io.github.lincanyitse.telafati.local;
 
 import io.github.lincanyitse.telafati.asr.StreamingAsrEngine;
+import io.github.lincanyitse.telafati.asr.StreamingAsrSession;
 import io.github.lincanyitse.telafati.audio.SpeechSegment;
 import io.github.lincanyitse.telafati.codec.AudioResampler;
 import io.github.lincanyitse.telafati.event.TelaFatiEvent;
@@ -17,11 +18,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * 阿里云百炼 Paraformer / Fun-ASR / Qwen-Audio-ASR 实时语音识别 WebSocket 客户端（DashScope 双工协议 {@code
@@ -61,6 +65,7 @@ public final class ParaformerWsAsrEngine implements StreamingAsrEngine {
     private final long timeoutSeconds;
     private final Set<PushSubscription<TelaFatiEvent>> activeSessions =
             ConcurrentHashMap.newKeySet();
+    private final Set<StreamingAsrSession> openStreamingSessions = ConcurrentHashMap.newKeySet();
     private volatile boolean running = true;
 
     /**
@@ -247,50 +252,13 @@ public final class ParaformerWsAsrEngine implements StreamingAsrEngine {
 
         private void sendSegmentAudio(WebSocket ws, SpeechSegment seg, int chunkBytes)
                 throws Exception {
-            byte[] pcm = seg.pcm();
-            if (pcm.length == 0) return;
-            byte[] pcmTarget =
-                    seg.sampleRate() == sampleRate
-                            ? pcm
-                            : AudioResampler.resample(pcm, seg.sampleRate(), sampleRate, 1);
-            long startNs = System.nanoTime();
-            long sentBytes = 0;
-            for (int offset = 0;
-                    offset < pcmTarget.length && !sub.isTerminated();
-                    offset += chunkBytes) {
-                int len = Math.min(chunkBytes, pcmTarget.length - offset);
-                ws.sendBinary(ByteBuffer.wrap(pcmTarget, offset, len), true)
-                        .get(connectTimeout.toSeconds(), TimeUnit.SECONDS);
-                if (realtimePacing) {
-                    sentBytes += len;
-                    long targetNs = startNs + sentBytes * 1_000_000_000L / (sampleRate * 2L);
-                    long sleepMs = (targetNs - System.nanoTime()) / 1_000_000L;
-                    if (sleepMs > 0) Thread.sleep(sleepMs);
-                }
-            }
-        }
-
-        private Map<String, Object> buildParameters() {
-            Map<String, Object> p = new LinkedHashMap<>();
-            p.put("format", format);
-            p.put("sample_rate", sampleRate);
-            StreamingHttpSupport.mergeProtected(p, extraParameters, "format", "sample_rate");
-            if (language != null) p.put("language_hints", List.of(language));
-            return p;
+            sendPcmBinary(ws, seg, chunkBytes, sub::isTerminated);
         }
 
         private final class AsrFrameListener extends WsClientSupport.FrameListener {
             @Override
             void onOpenFrame(WebSocket ws) {
-                Map<String, Object> payload = new LinkedHashMap<>();
-                payload.put("task_group", "audio");
-                payload.put("task", "asr");
-                payload.put("function", "recognition");
-                payload.put("model", model);
-                payload.put("parameters", buildParameters());
-                // 官方网关强制校验 payload.input 字段存在，缺失会 task-failed
-                payload.put("input", Map.of());
-                ws.sendText(WsClientSupport.duplexActionJson("run-task", taskId, payload), true);
+                ws.sendText(runTaskJson(taskId), true);
             }
 
             @Override
@@ -348,6 +316,282 @@ public final class ParaformerWsAsrEngine implements StreamingAsrEngine {
         }
     }
 
+    private Map<String, Object> buildParameters() {
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("format", format);
+        p.put("sample_rate", sampleRate);
+        StreamingHttpSupport.mergeProtected(p, extraParameters, "format", "sample_rate");
+        if (language != null) p.put("language_hints", List.of(language));
+        return p;
+    }
+
+    private String runTaskJson(String taskId) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("task_group", "audio");
+        payload.put("task", "asr");
+        payload.put("function", "recognition");
+        payload.put("model", model);
+        payload.put("parameters", buildParameters());
+        // 官方网关强制校验 payload.input 字段存在，缺失会 task-failed
+        payload.put("input", Map.of());
+        return WsClientSupport.duplexActionJson("run-task", taskId, payload);
+    }
+
+    private void sendPcmBinary(
+            WebSocket ws, SpeechSegment seg, int chunkBytes, BooleanSupplier stopped)
+            throws Exception {
+        byte[] pcm = seg.pcm();
+        if (pcm.length == 0) return;
+        byte[] pcmTarget =
+                seg.sampleRate() == sampleRate
+                        ? pcm
+                        : AudioResampler.resample(pcm, seg.sampleRate(), sampleRate, 1);
+        long startNs = System.nanoTime();
+        long sentBytes = 0;
+        for (int offset = 0;
+                offset < pcmTarget.length && !stopped.getAsBoolean();
+                offset += chunkBytes) {
+            int len = Math.min(chunkBytes, pcmTarget.length - offset);
+            ws.sendBinary(ByteBuffer.wrap(pcmTarget, offset, len), true)
+                    .get(connectTimeout.toSeconds(), TimeUnit.SECONDS);
+            if (realtimePacing) {
+                sentBytes += len;
+                long targetNs = startNs + sentBytes * 1_000_000_000L / (sampleRate * 2L);
+                long sleepMs = (targetNs - System.nanoTime()) / 1_000_000L;
+                if (sleepMs > 0) Thread.sleep(sleepMs);
+            }
+        }
+    }
+
+    @Override
+    public boolean supportsStreamingSession() {
+        return true;
+    }
+
+    /**
+     * 打开复用一条 WebSocket 的流式会话：利用 DashScope 双工协议串行多任务能力，每轮切句用新 {@code task_id} 发 {@code run-task}，收到
+     * {@code task-finished} 后才开启下一轮，避免每句重新建连握手。
+     *
+     * <p>注意官方协议约束：{@code task-failed} 后该连接不可复用（本会话随即关闭并通过 {@code onError} 通知）；{@code task-finished}
+     * 后空闲约 60s 服务端会自动断连，下一轮开始前请检查 {@link StreamingAsrSession#isOpen()}。
+     */
+    @Override
+    public StreamingAsrSession openStreamingSession(
+            Consumer<TranscriptEvent> listener, Consumer<Throwable> onError) {
+        Objects.requireNonNull(listener, "listener");
+        if (!running) throw new IllegalStateException(name() + " 已关闭");
+        SessionFrameListener frameListener = new SessionFrameListener();
+        final WebSocket ws;
+        try {
+            ws =
+                    WsClientSupport.connect(
+                            httpClient,
+                            endpoint,
+                            WsClientSupport.buildHeaders(apiKey, workspaceId, false),
+                            frameListener,
+                            connectTimeout);
+        } catch (Exception e) {
+            throw new IllegalStateException(
+                    "Paraformer WS 连接失败: " + WsClientSupport.errorSummary(e),
+                    WsClientSupport.unwrap(e));
+        }
+        if (!running) {
+            ws.abort();
+            throw new IllegalStateException(name() + " 已关闭");
+        }
+        ParaformerSession session = new ParaformerSession(ws, listener, onError);
+        frameListener.attach(session);
+        openStreamingSessions.add(session);
+        session.start();
+        return session;
+    }
+
+    private static final class Turn {
+        final String taskId = WsClientSupport.newTaskId();
+        final CountDownLatch startedLatch = new CountDownLatch(1);
+        final CountDownLatch finishedLatch = new CountDownLatch(1);
+        final AtomicReference<Throwable> errorRef = new AtomicReference<>();
+        final StringBuilder finals = new StringBuilder();
+        String lastPartial = "";
+        boolean taskFinished;
+        boolean audioSent;
+    }
+
+    private final class ParaformerSession extends WsAsrSessionSupport {
+        volatile Turn activeTurn;
+
+        ParaformerSession(
+                WebSocket ws, Consumer<TranscriptEvent> listener, Consumer<Throwable> onError) {
+            super(ws, listener, onError, openStreamingSessions);
+        }
+
+        void start() {
+            startWorker("tela-paraformer-ws-session");
+        }
+
+        void countDownTurnLatches() {
+            Turn t = activeTurn;
+            if (t != null) WsClientSupport.countDownAll(t.startedLatch, t.finishedLatch);
+        }
+
+        @Override
+        protected void runLoop() throws Exception {
+            int chunkBytes = Math.max(640, sampleRate * 2 / 10);
+            Turn current = null;
+            while (isOpen()) {
+                Object cmd = pollCommand();
+                if (cmd == null) continue;
+                if (cmd instanceof PushCommand pc) {
+                    if (current == null) {
+                        current = startTurn();
+                        if (current == null) return;
+                    }
+                    final Turn active = current;
+                    sendPcmBinary(
+                            ws,
+                            pc.segment(),
+                            chunkBytes,
+                            () -> !isOpen() || active.errorRef.get() != null);
+                    current.audioSent = true;
+                    if (active.errorRef.get() != null) {
+                        throw new IllegalStateException(
+                                active.errorRef.get().getMessage(), active.errorRef.get());
+                    }
+                } else if (cmd instanceof EndCommand ec) {
+                    if (current == null || !current.audioSent) {
+                        completeFuture(ec.future(), "");
+                        activeTurn = null;
+                        current = null;
+                        continue;
+                    }
+                    finishTurn(current, ec.future());
+                    activeTurn = null;
+                    current = null;
+                }
+            }
+        }
+
+        private Turn startTurn() throws Exception {
+            Turn t = new Turn();
+            activeTurn = t;
+            ws.sendText(runTaskJson(t.taskId), true)
+                    .get(connectTimeout.getSeconds(), TimeUnit.SECONDS);
+            boolean started = t.startedLatch.await(connectTimeout.toSeconds(), TimeUnit.SECONDS);
+            if (!isOpen()) return null;
+            if (t.errorRef.get() != null) {
+                throw new IllegalStateException(
+                        "Paraformer WS 启动失败: " + t.errorRef.get().getMessage(), t.errorRef.get());
+            }
+            if (!started) {
+                throw new IllegalStateException("Paraformer WS 等待 task-started 超时");
+            }
+            return t;
+        }
+
+        private void finishTurn(Turn t, CompletableFuture<String> future) throws Exception {
+            Map<String, Object> finPayload = Map.of("input", Map.of());
+            ws.sendText(WsClientSupport.duplexActionJson("finish-task", t.taskId, finPayload), true)
+                    .get(connectTimeout.getSeconds(), TimeUnit.SECONDS);
+            boolean finished = t.finishedLatch.await(timeoutSeconds, TimeUnit.SECONDS);
+            if (!isOpen()) return;
+            if (t.errorRef.get() != null) {
+                throw new IllegalStateException(
+                        "Paraformer WS 识别失败: " + t.errorRef.get().getMessage(), t.errorRef.get());
+            }
+            if (!finished || !t.taskFinished) {
+                throw new IllegalStateException("Paraformer WS 等待 task-finished 超时或连接关闭");
+            }
+            boolean hadFinal = t.finals.length() > 0;
+            String text = (hadFinal ? t.finals.toString() : t.lastPartial).strip();
+            if (!hadFinal) {
+                emitTranscript(TranscriptEvent.finalTranscript(text));
+            }
+            completeFuture(future, text);
+        }
+    }
+
+    private final class SessionFrameListener extends WsClientSupport.FrameListener {
+        private volatile ParaformerSession session;
+
+        void attach(ParaformerSession s) {
+            this.session = s;
+        }
+
+        @Override
+        void onOpenFrame(WebSocket ws) {
+            // 会话级连接建立后由 worker 按切句需求发 run-task
+        }
+
+        @Override
+        void onTextFrame(WebSocket ws, String text) {
+            ParaformerSession s = session;
+            if (s == null || !s.isOpen()) return;
+            Map<String, Object> json = Json.tryParseObject(text);
+            if (json == null) return;
+            Turn t = s.activeTurn;
+            String event = Json.strAt(json, "", "header", "event");
+            String frameTaskId = Json.strAt(json, null, "header", "task_id");
+            // 迟到旧任务帧按 task_id 过滤，防止串入新一轮
+            if (t == null || (frameTaskId != null && !frameTaskId.equals(t.taskId))) return;
+            switch (event) {
+                case "task-started" -> t.startedLatch.countDown();
+                case "result-generated" -> {
+                    Map<String, Object> sentence =
+                            Json.asObject(Json.at(json, "payload", "output", "sentence"));
+                    if (sentence == null || Json.boolVal(sentence.get("heartbeat"), false)) return;
+                    String textVal = Json.str(sentence.get("text"), "");
+                    if (textVal.isBlank()) return;
+                    String stripped = textVal.strip();
+                    if (Json.boolVal(sentence.get("sentence_end"), false)) {
+                        t.finals.append(stripped);
+                        s.emitTranscript(TranscriptEvent.finalTranscript(stripped));
+                    } else {
+                        t.lastPartial = stripped;
+                        s.emitTranscript(TranscriptEvent.partialTranscript(stripped));
+                    }
+                }
+                case "task-finished" -> {
+                    t.taskFinished = true;
+                    t.finishedLatch.countDown();
+                }
+                case "task-failed" -> {
+                    Throwable err = WsClientSupport.taskFailedError(json);
+                    t.errorRef.compareAndSet(null, err);
+                    s.countDownTurnLatches();
+                    s.failSession(err);
+                }
+                default -> {
+                    // 其它事件无需下发给转写结果回调
+                }
+            }
+        }
+
+        @Override
+        void onClosed(int statusCode, String reason) {
+            ParaformerSession s = session;
+            if (s == null || !s.isOpen()) return;
+            if (statusCode == WebSocket.NORMAL_CLOSURE) {
+                s.close();
+                return;
+            }
+            s.countDownTurnLatches();
+            s.failSession(
+                    new IllegalStateException(
+                            "Paraformer WS 连接关闭: code=" + statusCode + ", reason=" + reason));
+        }
+
+        @Override
+        void onTransportError(Throwable error) {
+            ParaformerSession s = session;
+            if (s == null || !s.isOpen()) return;
+            s.countDownTurnLatches();
+            s.failSession(
+                    new IllegalStateException(
+                            "Paraformer WS 异常: " + WsClientSupport.errorSummary(error),
+                            WsClientSupport.unwrap(error)));
+        }
+    }
+
     @Override
     public String name() {
         return "dashscope-ws-asr";
@@ -362,5 +606,9 @@ public final class ParaformerWsAsrEngine implements StreamingAsrEngine {
     public void close() {
         running = false;
         StreamingHttpSupport.cancelAll(activeSessions);
+        for (StreamingAsrSession session : List.copyOf(openStreamingSessions)) {
+            session.close();
+        }
+        openStreamingSessions.clear();
     }
 }

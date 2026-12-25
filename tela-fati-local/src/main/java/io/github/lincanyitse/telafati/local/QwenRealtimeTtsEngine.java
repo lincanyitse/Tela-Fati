@@ -209,10 +209,12 @@ public final class QwenRealtimeTtsEngine implements StreamingTtsEngine {
         TtsFrameListener listener =
                 new TtsFrameListener(sub, sessionConfig, "pcm".equals(responseFormat));
         Map<String, String> headers = WsClientSupport.buildHeaders(apiKey, workspaceId, false);
+        AtomicReference<WebSocket> wsRef = new AtomicReference<>();
+        StreamingHttpSupport.bindWsAbort(sub, wsRef);
         final WebSocket ws =
                 WsClientSupport.connect(httpClient, endpoint, headers, listener, connectTimeout);
+        wsRef.set(ws);
         try {
-            sub.bindCloser(ws::abort);
             if (sub.isTerminated()) {
                 ws.abort();
                 return;

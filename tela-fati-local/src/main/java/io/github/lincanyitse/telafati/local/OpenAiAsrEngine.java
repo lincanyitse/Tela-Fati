@@ -4,6 +4,7 @@ import io.github.lincanyitse.telafati.asr.AsrEngine;
 import io.github.lincanyitse.telafati.audio.SpeechSegment;
 import io.github.lincanyitse.telafati.audio.WavFile;
 import io.github.lincanyitse.telafati.json.Json;
+import io.github.lincanyitse.telafati.local.StreamingHttpSupport.StringResponse;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -15,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
 /**
  * OpenAI 兼容语音识别客户端（{@code /v1/audio/transcriptions}，multipart/form-data 上传 WAV）。 适配 OpenAI
@@ -94,6 +96,65 @@ public final class OpenAiAsrEngine implements AsrEngine {
         if (pcm.length == 0) return "";
         if ((pcm.length & 1) != 0) throw new IllegalArgumentException("PCM16 字节数必须为偶数");
 
+        HttpRequest request = buildRequest(segment, requestTimeout);
+        try {
+            HttpResponse<String> response =
+                    httpClient.send(
+                            request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            String respBody = response.body();
+            if (response.statusCode() != 200) {
+                throw new IllegalStateException(
+                        StreamingHttpSupport.describeHttpError(
+                                "ASR 服务", response.statusCode(), respBody));
+            }
+            Map<String, Object> json = Json.tryParseObject(respBody);
+            String text = json != null ? Json.str(json.get("text"), null) : null;
+            if (text == null) {
+                throw new IllegalStateException("ASR 服务响应缺少 text 字段: " + abbreviate(respBody));
+            }
+            return text.strip();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("ASR 请求被中断", e);
+        } catch (IOException e) {
+            throw new IllegalStateException("ASR 网络请求失败: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>覆写为 {@code sendAsync} 异步请求：超时到期或 {@code cancelled} 返回 true 时取消在途 exchange 立即中止底层连接； 旧
+     * {@link #transcribe(SpeechSegment)} 仍走配置 {@code timeout-seconds} 的同步请求。
+     */
+    @Override
+    public String transcribe(SpeechSegment segment, Duration timeout, BooleanSupplier cancelled) {
+        Objects.requireNonNull(segment, "segment");
+        if (!running) throw new IllegalStateException(name() + " 已关闭");
+        byte[] pcm = segment.pcm();
+        if (pcm.length == 0) return "";
+        if ((pcm.length & 1) != 0) throw new IllegalArgumentException("PCM16 字节数必须为偶数");
+        Objects.requireNonNull(timeout, "timeout");
+
+        StringResponse response =
+                StreamingHttpSupport.sendCancellableString(
+                        httpClient, buildRequest(segment, timeout), timeout, cancelled, "ASR");
+        String respBody = response.body();
+        if (response.statusCode() != 200) {
+            throw new IllegalStateException(
+                    StreamingHttpSupport.describeHttpError(
+                            "ASR 服务", response.statusCode(), respBody));
+        }
+        Map<String, Object> json = Json.tryParseObject(respBody);
+        String text = json != null ? Json.str(json.get("text"), null) : null;
+        if (text == null) {
+            throw new IllegalStateException("ASR 服务响应缺少 text 字段: " + abbreviate(respBody));
+        }
+        return text.strip();
+    }
+
+    private HttpRequest buildRequest(SpeechSegment segment, Duration timeout) {
+        byte[] pcm = segment.pcm();
         byte[] wav = WavFile.toBytes(pcm, segment.sampleRate(), 1);
         String boundary = "----telaasr" + UUID.randomUUID().toString().replace("-", "");
         Map<String, String> fields = new LinkedHashMap<>();
@@ -114,35 +175,12 @@ public final class OpenAiAsrEngine implements AsrEngine {
         HttpRequest.Builder builder =
                 HttpRequest.newBuilder()
                         .uri(endpoint)
-                        .timeout(requestTimeout)
+                        .timeout(timeout)
                         .header("Content-Type", "multipart/form-data; boundary=" + boundary)
                         .header("Accept", "application/json")
                         .POST(HttpRequest.BodyPublishers.ofByteArray(bodyBytes));
         StreamingHttpSupport.applyBearer(builder, apiKey);
-
-        try {
-            HttpResponse<String> response =
-                    httpClient.send(
-                            builder.build(),
-                            HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            String respBody = response.body();
-            if (response.statusCode() != 200) {
-                throw new IllegalStateException(
-                        StreamingHttpSupport.describeHttpError(
-                                "ASR 服务", response.statusCode(), respBody));
-            }
-            Map<String, Object> json = Json.tryParseObject(respBody);
-            String text = json != null ? Json.str(json.get("text"), null) : null;
-            if (text == null) {
-                throw new IllegalStateException("ASR 服务响应缺少 text 字段: " + abbreviate(respBody));
-            }
-            return text.strip();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("ASR 请求被中断", e);
-        } catch (IOException e) {
-            throw new IllegalStateException("ASR 网络请求失败: " + e.getMessage(), e);
-        }
+        return builder.build();
     }
 
     private static String abbreviate(String s) {

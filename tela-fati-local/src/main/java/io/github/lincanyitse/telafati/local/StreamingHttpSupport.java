@@ -9,6 +9,8 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -16,17 +18,39 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Flow;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /** 云端 HTTP/SSE/WebSocket 引擎共享的协议小工具与订阅生命周期控制（包级私有，不暴露到模块外）。 */
 final class StreamingHttpSupport {
 
     private static final Duration STREAM_IDLE_TIMEOUT = Duration.ofSeconds(60);
 
+    private static final long CANCEL_POLL_INTERVAL_MS = 100;
+
     private static final Map<Duration, HttpClient> SHARED_CLIENTS = new ConcurrentHashMap<>();
+
+    private static final ScheduledExecutorService CANCEL_SCHEDULER =
+            Executors.newScheduledThreadPool(
+                    2,
+                    r -> {
+                        Thread t = new Thread(r, "tela-http-cancel-scheduler");
+                        t.setDaemon(true);
+                        return t;
+                    });
 
     private StreamingHttpSupport() {}
 
@@ -83,6 +107,28 @@ final class StreamingHttpSupport {
             return URI.create(b + resourceSuffix);
         }
         return URI.create(b + versionPrefix + resourceSuffix);
+    }
+
+    /**
+     * 把 Ollama 根地址归一化为原生 {@code /api/embed} 地址：支持裸地址（{@code http://localhost:11434}）、带 {@code
+     * /v1}、带 {@code /api} 或已含完整 {@code /api/embed} 的地址。
+     */
+    static URI resolveOllamaEmbedEndpoint(String baseUrl) {
+        String b = stripTrailingSlash(baseUrl.strip());
+        if (b.endsWith("/api/embed")) return URI.create(b);
+        String rest = b;
+        if (rest.endsWith("/v1")) rest = rest.substring(0, rest.length() - 3);
+        rest = stripTrailingSlash(rest);
+        if (rest.endsWith("/api")) return URI.create(rest + "/embed");
+        return URI.create(rest + "/api/embed");
+    }
+
+    /** 绑定「取消/终止时 abort 当前 WebSocket」的 closer：connect 前先注册，connect 返回后由调用方 {@code ref.set(ws)}。 */
+    static void bindWsAbort(PushSubscription<?> sub, AtomicReference<WebSocket> ref) {
+        sub.bindCloser(() -> {
+            WebSocket ws = ref.getAndSet(null);
+            if (ws != null) ws.abort();
+        });
     }
 
     /**
@@ -226,28 +272,202 @@ final class StreamingHttpSupport {
     }
 
     /**
-     * 发起流式 HTTP 请求并处理统一前导：绑定取消时关流、检查订阅是否已终止、非 200 读取错误体并 {@code sub.fail}。 成功返回未关闭的响应体 {@link
-     * InputStream}（调用方负责 try-with-resources）；失败或已取消返回 {@code null}。
+     * 发起流式 HTTP 请求并处理统一前导：绑定取消时取消在途 exchange 并关流（含空闲超时看门狗）、检查订阅是否已终止、非 200 读取错误体并 {@code
+     * sub.fail}。成功返回未关闭的响应体包装流（调用方负责 try-with-resources）；失败或已取消返回 {@code null}。
      */
     static InputStream openCheckedStream(
             HttpClient client, HttpRequest request, PushSubscription<?> sub, String label)
             throws IOException, InterruptedException {
-        HttpResponse<InputStream> response =
-                client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-        InputStream body = response.body();
-        sub.bindCloser(() -> closeQuietly(body));
+        // 阻塞式 send 在等响应头阶段不响应线程中断；改 sendAsync 并在 get 之前绑定 closer，保证 headers 阶段 cancel 也能立即中止底层连接。
+        CompletableFuture<HttpResponse<InputStream>> future =
+                client.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
+        AtomicReference<InputStream> wrappedRef = new AtomicReference<>();
+        sub.bindCloser(() -> {
+            future.cancel(true);
+            closeQuietly(wrappedRef.getAndSet(null));
+        });
+
+        HttpResponse<InputStream> response;
+        try {
+            response = future.get();
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            throw e;
+        } catch (CancellationException e) {
+            future.cancel(true);
+            if (sub.isTerminated()) return null;
+            sub.fail(new IllegalStateException(label + " 请求已取消", e));
+            return null;
+        } catch (ExecutionException e) {
+            future.cancel(true);
+            Throwable cause = WsClientSupport.unwrap(e);
+            if (sub.isTerminated()) return null;
+            if (cause instanceof IOException ioe) throw ioe;
+            if (cause instanceof RuntimeException re) throw re;
+            throw new IOException(cause);
+        }
+
+        InputStream raw = response.body();
+        IdleTimeoutInputStream wrapped = new IdleTimeoutInputStream(raw, STREAM_IDLE_TIMEOUT);
+        wrappedRef.set(wrapped);
         if (sub.isTerminated()) {
-            closeQuietly(body);
+            closeQuietly(wrapped);
             return null;
         }
         if (response.statusCode() != 200) {
-            String err = readErrorBody(body);
+            String err = readErrorBody(wrapped);
+            closeQuietly(wrapped);
             sub.fail(
                     new IllegalStateException(
                             describeHttpError(label, response.statusCode(), err)));
             return null;
         }
-        return new IdleTimeoutInputStream(body, STREAM_IDLE_TIMEOUT);
+        return wrapped;
+    }
+
+    /** 供可取消重载返回的最小响应结构（访问器与 {@link HttpResponse} 对齐）。 */
+    record StringResponse(int statusCode, String body) {}
+
+    /**
+     * 发送可取消的非流式字符串 HTTP 请求：超时到期或外部 {@code cancelled} 信号为 true 时取消 {@code sendAsync} future 并显式关闭
+     * 响应体流，确保无论处于等响应头还是读响应体阶段都立即断开底层连接（单纯 future.cancel 在部分 JDK 时序下不会立刻关 socket）。 错误信息不拼接鉴权信息。
+     */
+    static StringResponse sendCancellableString(
+            HttpClient client,
+            HttpRequest request,
+            Duration timeout,
+            BooleanSupplier cancelled,
+            String label) {
+        Objects.requireNonNull(timeout, "timeout");
+        if (timeout.isZero() || timeout.isNegative()) {
+            throw new IllegalArgumentException("timeout 必须为正");
+        }
+        long timeoutMs = Math.max(1L, timeout.toMillis());
+        if (pollCancelled(cancelled)) {
+            throw new IllegalStateException(label + " 请求已取消");
+        }
+
+        AtomicBoolean timedOut = new AtomicBoolean();
+        AtomicBoolean externalCancelled = new AtomicBoolean();
+        AtomicBoolean finished = new AtomicBoolean();
+        AtomicReference<InputStream> bodyRef = new AtomicReference<>();
+        CompletableFuture<HttpResponse<InputStream>> future =
+                client.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
+        future.whenComplete((resp, err) -> {
+            if (resp != null && resp.body() != null) {
+                InputStream b = resp.body();
+                bodyRef.set(b);
+                if (timedOut.get() || externalCancelled.get() || finished.get()) {
+                    closeQuietly(b);
+                }
+            }
+        });
+        ScheduledFuture<?> timeoutFuture =
+                CANCEL_SCHEDULER.schedule(
+                        () -> {
+                            timedOut.set(true);
+                            future.cancel(true);
+                            closeQuietly(bodyRef.get());
+                        },
+                        timeoutMs,
+                        TimeUnit.MILLISECONDS);
+        AtomicReference<ScheduledFuture<?>> pollRef = new AtomicReference<>();
+        if (cancelled != null) {
+            pollRef.set(
+                    CANCEL_SCHEDULER.scheduleWithFixedDelay(
+                            () -> {
+                                if (finished.get()) return;
+                                if (pollCancelled(cancelled)) {
+                                    externalCancelled.set(true);
+                                    future.cancel(true);
+                                    closeQuietly(bodyRef.get());
+                                }
+                            },
+                            CANCEL_POLL_INTERVAL_MS,
+                            CANCEL_POLL_INTERVAL_MS,
+                            TimeUnit.MILLISECONDS));
+        }
+
+        try {
+            HttpResponse<InputStream> response = future.get(timeoutMs, TimeUnit.MILLISECONDS);
+            if (externalCancelled.get()) {
+                throw new IllegalStateException(label + " 请求已取消");
+            }
+            if (timedOut.get()) {
+                throw new IllegalStateException(label + " 请求超时（超过 " + timeoutMs + "ms）");
+            }
+            byte[] bytes;
+            try (InputStream in = response.body()) {
+                bodyRef.set(in);
+                bytes = in.readAllBytes();
+            } catch (IOException e) {
+                if (externalCancelled.get()) {
+                    throw new IllegalStateException(label + " 请求已取消", e);
+                }
+                if (timedOut.get() || hasTimeoutCause(e)) {
+                    throw new IllegalStateException(label + " 请求超时（超过 " + timeoutMs + "ms）", e);
+                }
+                throw new IllegalStateException(label + " 网络请求失败: " + e.getMessage(), e);
+            }
+            if (externalCancelled.get()) {
+                throw new IllegalStateException(label + " 请求已取消");
+            }
+            if (timedOut.get()) {
+                throw new IllegalStateException(label + " 请求超时（超过 " + timeoutMs + "ms）");
+            }
+            return new StringResponse(
+                    response.statusCode(), new String(bytes, StandardCharsets.UTF_8));
+        } catch (TimeoutException e) {
+            timedOut.set(true);
+            future.cancel(true);
+            throw new IllegalStateException(label + " 请求超时（超过 " + timeoutMs + "ms）", e);
+        } catch (CancellationException e) {
+            future.cancel(true);
+            if (!externalCancelled.get() && timedOut.get()) {
+                throw new IllegalStateException(label + " 请求超时（超过 " + timeoutMs + "ms）", e);
+            }
+            throw new IllegalStateException(label + " 请求已取消", e);
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(label + " 请求被中断", e);
+        } catch (ExecutionException e) {
+            future.cancel(true);
+            Throwable root = WsClientSupport.unwrap(e);
+            if (externalCancelled.get()) {
+                throw new IllegalStateException(label + " 请求已取消", root);
+            }
+            if (timedOut.get() || hasTimeoutCause(root)) {
+                throw new IllegalStateException(label + " 请求超时（超过 " + timeoutMs + "ms）", root);
+            }
+            throw new IllegalStateException(label + " 网络请求失败: " + root.getMessage(), root);
+        } finally {
+            finished.set(true);
+            timeoutFuture.cancel(false);
+            ScheduledFuture<?> pollTask = pollRef.getAndSet(null);
+            if (pollTask != null) pollTask.cancel(false);
+            closeQuietly(bodyRef.get());
+        }
+    }
+
+    private static boolean hasTimeoutCause(Throwable t) {
+        Throwable cur = t;
+        while (cur != null) {
+            if (cur instanceof HttpTimeoutException) return true;
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    private static boolean pollCancelled(BooleanSupplier cancelled) {
+        if (cancelled == null) return false;
+        try {
+            return cancelled.getAsBoolean();
+        } catch (RuntimeException ignored) {
+            // 调用方取消探针异常不应杀死后台调度线程；本次忽略，下次轮询重试
+            return false;
+        }
     }
 
     /** 从服务端错误响应（JSON 或文本）提取可读错误摘要，不包含任何请求鉴权头信息。 */

@@ -8,6 +8,7 @@ import io.github.lincanyitse.telafati.event.TranscriptEvent;
 import io.github.lincanyitse.telafati.json.Json;
 import io.github.lincanyitse.telafati.local.SseEventReader.SseEvent;
 import io.github.lincanyitse.telafati.local.StreamingHttpSupport.PushSubscription;
+import io.github.lincanyitse.telafati.local.StreamingHttpSupport.StringResponse;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -24,6 +25,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Flow;
+import java.util.function.BooleanSupplier;
 
 /**
  * 阿里云百炼 Qwen3-ASR HTTP 识别客户端（默认模型 {@code qwen3-asr-flash}），走百炼 OpenAI 兼容端点 {@code
@@ -138,6 +140,35 @@ public final class DashScopeAsrEngine implements StreamingAsrEngine {
         } catch (IOException e) {
             throw new IllegalStateException("DashScope ASR 网络请求失败: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>覆写为 {@code sendAsync} 异步请求：超时到期或 {@code cancelled} 返回 true 时取消在途 exchange 立即中止底层连接； 旧
+     * {@link #transcribe(SpeechSegment)} 仍走配置 {@code timeout-seconds} 的同步请求。
+     */
+    @Override
+    public String transcribe(SpeechSegment segment, Duration timeout, BooleanSupplier cancelled) {
+        Objects.requireNonNull(segment, "segment");
+        if (!running) throw new IllegalStateException(name() + " 已关闭");
+        if (segment.pcm().length == 0) return "";
+        Objects.requireNonNull(timeout, "timeout");
+        String payload = buildPayload(segment, false);
+        HttpRequest request =
+                StreamingHttpSupport.baseRequest(endpoint, timeout, apiKey)
+                        .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
+                        .build();
+        StringResponse response =
+                StreamingHttpSupport.sendCancellableString(
+                        httpClient, request, timeout, cancelled, "DashScope ASR");
+        String body = response.body();
+        if (response.statusCode() != 200) {
+            throw new IllegalStateException(
+                    StreamingHttpSupport.describeHttpError(
+                            "DashScope ASR", response.statusCode(), body));
+        }
+        return extractNonStreamText(Json.tryParseObject(body)).strip();
     }
 
     @Override

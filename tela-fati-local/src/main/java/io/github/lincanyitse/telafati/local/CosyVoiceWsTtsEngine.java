@@ -216,9 +216,11 @@ public final class CosyVoiceWsTtsEngine implements StreamingTtsEngine {
                 new DuplexTtsListener(
                         sub, runTaskJson, continueTaskJson, finishTaskJson, "pcm".equals(format));
         Map<String, String> headers = WsClientSupport.buildHeaders(apiKey, workspaceId, false);
+        AtomicReference<WebSocket> wsRef = new AtomicReference<>();
+        StreamingHttpSupport.bindWsAbort(sub, wsRef);
         WebSocket ws =
                 WsClientSupport.connect(httpClient, endpoint, headers, listener, connectTimeout);
-        sub.bindCloser(ws::abort);
+        wsRef.set(ws);
         if (sub.isTerminated()) {
             ws.abort();
             return;

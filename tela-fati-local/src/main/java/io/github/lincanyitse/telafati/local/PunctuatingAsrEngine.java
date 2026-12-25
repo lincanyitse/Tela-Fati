@@ -2,7 +2,9 @@ package io.github.lincanyitse.telafati.local;
 
 import io.github.lincanyitse.telafati.asr.AsrEngine;
 import io.github.lincanyitse.telafati.audio.SpeechSegment;
+import java.time.Duration;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
 
 /**
  * 带标点恢复的 ASR 装饰器：先调用底层 {@link AsrEngine#transcribe(SpeechSegment)} 得到整句文本， 再交给 {@link
@@ -37,7 +39,16 @@ public final class PunctuatingAsrEngine implements AsrEngine {
 
     @Override
     public String transcribe(SpeechSegment segment) {
-        String raw = delegate.transcribe(segment);
+        return punctuate(delegate.transcribe(segment));
+    }
+
+    /** 转发可取消/限时重载到 delegate 并保持标点恢复（装饰器不把可取消能力降级回阻塞旧方法）。 */
+    @Override
+    public String transcribe(SpeechSegment segment, Duration timeout, BooleanSupplier cancelled) {
+        return punctuate(delegate.transcribe(segment, timeout, cancelled));
+    }
+
+    private String punctuate(String raw) {
         if (raw == null || raw.isBlank()) return "";
         String stripped = raw.strip();
         String punctuated = restorer.addPunctuation(stripped);

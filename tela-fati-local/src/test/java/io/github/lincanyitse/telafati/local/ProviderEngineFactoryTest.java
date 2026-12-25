@@ -11,11 +11,13 @@ import io.github.lincanyitse.telafati.llm.StreamingLlmEngine;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 
 class ProviderEngineFactoryTest {
@@ -244,6 +246,7 @@ class ProviderEngineFactoryTest {
     @Test
     void punctuatingAsrDecoratesResultsAndClosesOnce() {
         AtomicInteger restorerCalls = new AtomicInteger();
+        AtomicInteger cancellableCalls = new AtomicInteger();
         AtomicBoolean delegateClosed = new AtomicBoolean();
         AtomicBoolean restorerClosed = new AtomicBoolean();
 
@@ -252,6 +255,13 @@ class ProviderEngineFactoryTest {
                     @Override
                     public String transcribe(SpeechSegment segment) {
                         return segment.startMs() < 0 ? "   " : "今天天气很好";
+                    }
+
+                    @Override
+                    public String transcribe(
+                            SpeechSegment segment, Duration timeout, BooleanSupplier cancelled) {
+                        cancellableCalls.incrementAndGet();
+                        return transcribe(segment);
                     }
 
                     @Override
@@ -291,6 +301,9 @@ class ProviderEngineFactoryTest {
         SpeechSegment blank = new SpeechSegment(new byte[320], 16000, -1, 0);
         assertEquals("", decorated.transcribe(blank));
         assertEquals(1, restorerCalls.get(), "空白识别结果不应调用标点恢复模型");
+
+        assertEquals("今天天气很好。", decorated.transcribe(seg, Duration.ofMillis(50), () -> false));
+        assertEquals(1, cancellableCalls.get(), "3 参可取消重载应转发给 delegate 而非回退旧方法");
 
         PunctuatingAsrEngine fallback = new PunctuatingAsrEngine(rawDelegate, t -> "  ");
         assertEquals("今天天气很好", fallback.transcribe(seg), "补标点结果异常为空时回退原始文本");
