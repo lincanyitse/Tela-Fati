@@ -13,7 +13,7 @@ import java.util.Objects;
  *
  * <p>与下游 {@code esp32-agent-server} 的 {@code InMemoryKeywordKnowledgeBase} 对齐分词与加权规则（改动需同步两处）；
  * 线程安全（写操作同步并重建不可变快照，检索无锁读快照），支持增量 {@link #add(Document)} / {@link #addAll(List)} / {@link
- * #remove(String)} 以便文档热更新。
+ * #remove(String)} 以便文档热更新；同一文档 ID 再次写入时覆盖旧文档。
  */
 public final class KeywordIndex implements KnowledgeBase {
 
@@ -33,24 +33,29 @@ public final class KeywordIndex implements KnowledgeBase {
         addAll(initialDocuments);
     }
 
-    /** 新增/更新一条文档并重建索引。 */
+    /** 新增/更新一条文档并重建索引。同 ID 覆盖旧文档。 */
     public synchronized void add(Document document) {
         Objects.requireNonNull(document, "document");
-        documents.add(document);
+        upsertLocked(document);
         rebuildLocked();
     }
 
-    /** 批量新增文档并只重建一次索引。 */
+    /** 批量新增/更新文档并只重建一次索引。同 ID 覆盖旧文档，批次内重复 ID 以后写为准。 */
     public synchronized void addAll(List<Document> docs) {
         if (docs == null || docs.isEmpty()) return;
         boolean changed = false;
         for (Document d : docs) {
             if (d != null) {
-                documents.add(d);
+                upsertLocked(d);
                 changed = true;
             }
         }
         if (changed) rebuildLocked();
+    }
+
+    private void upsertLocked(Document document) {
+        documents.removeIf(existing -> document.id().equals(existing.id()));
+        documents.add(document);
     }
 
     /** 按文档 ID 删除并重建索引。 */

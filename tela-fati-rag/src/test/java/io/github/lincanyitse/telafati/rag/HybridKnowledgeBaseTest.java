@@ -213,4 +213,67 @@ class HybridKnowledgeBaseTest {
         assertEquals(0, kb.size());
         assertTrue(kb.search("空", 3).isEmpty());
     }
+
+    @Test
+    void reingestSameDocumentsDoesNotDuplicateChunks() {
+        DeterministicEmbedding emb = new DeterministicEmbedding();
+        InMemoryVectorStore store = new InMemoryVectorStore();
+        HybridKnowledgeBase kb = new HybridKnowledgeBase(emb, store);
+        kb.ingest(DOCS);
+        kb.ingest(DOCS);
+        assertEquals(3, kb.size());
+        assertEquals(3, store.size());
+        List<KnowledgeHit> hits = kb.search("灯", 5);
+        assertEquals(1, hits.stream().map(KnowledgeHit::id).distinct().count());
+        assertEquals("lamp#0", hits.get(0).id());
+    }
+
+    @Test
+    void reingestShorterDocumentDropsLeftoverChunks() {
+        DeterministicEmbedding emb = new DeterministicEmbedding();
+        InMemoryVectorStore store = new InMemoryVectorStore();
+        HybridOptions opts =
+                new HybridOptions(
+                        0.6,
+                        0.4,
+                        HybridOptions.FUSION_WEIGHTED,
+                        60,
+                        3,
+                        new TextChunker.Options(12, 0, true));
+        HybridKnowledgeBase kb = new HybridKnowledgeBase(emb, store, opts);
+        kb.ingest(List.of(new Document("guide", "指南", "第一句话内容。第二句话内容。第三句话内容。")));
+        assertTrue(kb.size() >= 2, "长文档应切成多块");
+        kb.ingest(List.of(new Document("guide", "指南", "只剩一句。")));
+        assertEquals(1, kb.size());
+        assertEquals(1, store.size());
+        List<KnowledgeHit> hits = kb.search("第二句话", 5);
+        assertTrue(hits.stream().noneMatch(h -> h.text().contains("第二句话")));
+    }
+
+    @Test
+    void concurrentSearchDuringIngestAndClearDoesNotThrow() throws Exception {
+        DeterministicEmbedding emb = new DeterministicEmbedding();
+        InMemoryVectorStore store = new InMemoryVectorStore();
+        HybridKnowledgeBase kb = new HybridKnowledgeBase(emb, store);
+        kb.ingest(DOCS);
+        AtomicInteger errors = new AtomicInteger();
+        Thread searcher =
+                new Thread(() -> {
+                    for (int i = 0; i < 200; i++) {
+                        try {
+                            kb.search("灯 音乐 配置", 3);
+                        } catch (RuntimeException e) {
+                            errors.incrementAndGet();
+                        }
+                    }
+                });
+        searcher.start();
+        for (int i = 0; i < 20; i++) {
+            kb.clear();
+            kb.ingest(DOCS);
+        }
+        searcher.join();
+        assertEquals(0, errors.get());
+        assertEquals(3, kb.size());
+    }
 }

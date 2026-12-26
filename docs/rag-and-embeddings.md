@@ -37,9 +37,9 @@
 ## 内置纯 Java 实现
 
 - **`TextChunker`**：参数 `TextChunker.Options(maxChars, overlapChars, splitOnSentences)`（默认 500 / 50 / true）。先复用 `core` 的 `SentenceSplitter` 按句切分（中文句号/叹号/问号、英文 `!?.`、换行、小数点保护、闭引号归属），再按 `maxChars` 拼块并保留 `overlapChars` 字符的相邻重叠；超长单句优先在空白/逗号处软切、否则硬切；`Chunk.startOffset` 相对把 CRLF 归一化为 LF 后的文本。`TextChunker.split(text[, options])` 返回块文本列表。
-- **`KeywordIndex implements KnowledgeBase`**：中文汉字 bigram + 英文/数字小写词（英文词长 >= 2、单汉字保留、多汉字取 bigram）做 TF-IDF 余弦相似度，外加整句短语命中加权（`+0.25`）；支持 `add` / `addAll` / `remove` / `clear` 增量热更新（线程安全，检索读不可变快照）。分词与加权规则与下游 `esp32-agent-server` 的 `InMemoryKeywordKnowledgeBase` 对齐（改动需同步两处）。
-- **`InMemoryVectorStore implements VectorStore`**：`ConcurrentHashMap` 存储，余弦相似度 topK；同 ID 覆盖；维度一致校验（首个写入决定维度，后续不一致抛 `IllegalArgumentException`）；零向量查询返回空；忽略非正相似度结果。
-- **`HybridKnowledgeBase implements KnowledgeBase`**：内部持有 `KeywordIndex`（构造器不接受外部 `KeywordIndex`，仅通过 `ingest(List<Document>)` 统一写入向量与关键词两路，避免双写不一致）。`ingest` 先 `TextChunker` 切块，再 `embedder.embedBatch` 批量向量化写入 `VectorStore`，同时写入内部 `KeywordIndex`。检索时向量/关键词各取 `topK * candidateMultiplier`（默认 3 倍）候选，按 `HybridOptions` 融合；任一路为空自动降级为另一路；可选传入自定义 `Reranker` 做二次重排。可选默认元数据键常量 `META_TITLE` / `META_TEXT` / `META_DOCUMENT_ID` / `META_INDEX`。
+- **`KeywordIndex implements KnowledgeBase`**：中文汉字 bigram + 英文/数字小写词（英文词长 >= 2、单汉字保留、多汉字取 bigram）做 TF-IDF 余弦相似度，外加整句短语命中加权（`+0.25`）；支持 `add` / `addAll` / `remove` / `clear` 增量热更新（线程安全，检索读不可变快照）；`add` / `addAll` 对同一文档 ID 覆盖旧文档。分词与加权规则与下游 `esp32-agent-server` 的 `InMemoryKeywordKnowledgeBase` 对齐（改动需同步两处）。
+- **`InMemoryVectorStore implements VectorStore`**：写入加锁并换入不可变快照，检索无锁读快照；余弦相似度 topK；同 ID 覆盖；维度一致校验（首个写入决定维度，后续不一致抛 `IllegalArgumentException`；`addAll` 在空库也会校验本批次维度，失败不留下半成品）；零向量查询返回空；忽略非正相似度结果。
+- **`HybridKnowledgeBase implements KnowledgeBase`**：内部持有 `KeywordIndex`（构造器不接受外部 `KeywordIndex`，仅通过 `ingest(List<Document>)` 统一写入向量与关键词两路，避免双写不一致）。`ingest` 先 `TextChunker` 切块，再 `embedder.embedBatch` 批量向量化写入 `VectorStore`，同时写入内部 `KeywordIndex`；同一文档 ID 再次 `ingest` 会替换该文档旧切块（文档变短时去掉残留块），Embedding 失败时保留旧索引。检索时向量/关键词各取 `topK * candidateMultiplier`（默认 3 倍）候选，按 `HybridOptions` 融合；任一路为空自动降级为另一路；可选传入自定义 `Reranker` 做二次重排。可选默认元数据键常量 `META_TITLE` / `META_TEXT` / `META_DOCUMENT_ID` / `META_INDEX`。
 
 ## 混合检索与重排
 

@@ -69,6 +69,18 @@ class KeywordIndexTest {
     }
 
     @Test
+    void addSameIdReplacesPreviousDocument() {
+        KeywordIndex idx = index();
+        idx.add(new Document("lamp", "灯光控制", "旧正文只有台灯"));
+        assertEquals(3, idx.size(), "同 ID 写入必须覆盖而不是追加");
+        List<KnowledgeHit> hits = idx.search("台灯", 3);
+        assertFalse(hits.isEmpty());
+        assertEquals("lamp", hits.get(0).id());
+        assertTrue(hits.get(0).text().contains("台灯"));
+        assertTrue(idx.search("客厅灯", 3).stream().noneMatch(h -> "lamp".equals(h.id())));
+    }
+
+    @Test
     void addAllRebuildsOnceAndAcceptsNullEntries() {
         KeywordIndex idx = new KeywordIndex();
         idx.addAll(Arrays.asList(null, new Document("x", "", "hello world")));

@@ -60,8 +60,16 @@ public final class InMemoryVectorStore implements VectorStore {
     public void addAll(List<VectorRecord> records) {
         if (records == null || records.isEmpty()) return;
         synchronized (lock) {
+            // 空库时 snapshot.dim 仍为 -1，必须在本批次内自行推进维度，否则混维记录会全部写入。
+            int dim = snapshot.dim;
             for (VectorRecord r : records) {
-                checkDimLocked(r.vector().length);
+                int len = r.vector().length;
+                if (dim < 0) dim = len;
+                else if (len != dim) {
+                    throw new IllegalArgumentException("向量维度不一致：期望 " + dim + "，实际 " + len);
+                }
+            }
+            for (VectorRecord r : records) {
                 float[] copy = r.vector();
                 entries.put(r.id(), new Entry(r.id(), copy, norm(copy), r.metadata()));
             }

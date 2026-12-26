@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -39,6 +40,7 @@ public final class HybridKnowledgeBase implements KnowledgeBase {
     private final TextChunker chunker;
     private final HybridOptions options;
     private final Reranker reranker;
+    private final Map<String, List<String>> chunkIdsByDocument = new LinkedHashMap<>();
 
     /** 创建混合知识库（默认选项：weighted 融合、向量 0.6 / 关键词 0.4、默认切块）。 */
     public HybridKnowledgeBase(EmbeddingEngine embedder, VectorStore vectors) {
@@ -65,29 +67,40 @@ public final class HybridKnowledgeBase implements KnowledgeBase {
     }
 
     /**
-     * 写入一批知识文档：先切块，再批量 Embedding 写入向量存储，同时把切块写入内部关键词索引。
+     * 写入一批知识文档：先切块，再批量 Embedding 写入向量存储，同时把切块写入内部关键词索引。同一文档 ID 再次写入时替换该文档旧切块（含缩短后残留块）；Embedding
+     * 失败时保留旧索引。
      *
      * @param documents 待入库文档（null/空列表忽略）
      */
     public synchronized void ingest(List<Document> documents) {
         if (documents == null || documents.isEmpty()) return;
+        LinkedHashSet<String> replacing = new LinkedHashSet<>();
         List<Chunk> chunks = new ArrayList<>();
         for (Document d : documents) {
             if (d == null) continue;
+            replacing.add(d.id());
             chunks.addAll(chunker.chunk(d));
         }
-        if (chunks.isEmpty()) return;
-        List<String> texts = new ArrayList<>(chunks.size());
-        for (Chunk c : chunks) texts.add(c.text());
-        List<float[]> embeddings = embedder.embedBatch(texts);
-        if (embeddings == null || embeddings.size() != chunks.size()) {
-            throw new IllegalStateException(
-                    "Embedding 批量返回数量不匹配：期望 "
-                            + chunks.size()
-                            + "，实际 "
-                            + (embeddings == null ? "null" : embeddings.size()));
+        if (replacing.isEmpty()) return;
+        List<float[]> embeddings = List.of();
+        if (!chunks.isEmpty()) {
+            List<String> texts = new ArrayList<>(chunks.size());
+            for (Chunk c : chunks) texts.add(c.text());
+            embeddings = embedder.embedBatch(texts);
+            if (embeddings == null || embeddings.size() != chunks.size()) {
+                throw new IllegalStateException(
+                        "Embedding 批量返回数量不匹配：期望 "
+                                + chunks.size()
+                                + "，实际 "
+                                + (embeddings == null ? "null" : embeddings.size()));
+            }
         }
+        for (String documentId : replacing) {
+            removeDocumentChunksLocked(documentId);
+        }
+        if (chunks.isEmpty()) return;
         List<Document> chunkDocs = new ArrayList<>(chunks.size());
+        Map<String, List<String>> newIds = new LinkedHashMap<>();
         for (int i = 0; i < chunks.size(); i++) {
             Chunk c = chunks.get(i);
             Map<String, Object> meta = new LinkedHashMap<>();
@@ -97,10 +110,21 @@ public final class HybridKnowledgeBase implements KnowledgeBase {
             meta.put(META_INDEX, c.index());
             Document cd = new Document(c.id(), c.title(), c.text(), meta);
             chunkDocs.add(cd);
+            newIds.computeIfAbsent(c.documentId(), k -> new ArrayList<>()).add(c.id());
             float[] v = embeddings.get(i);
             if (v != null && v.length > 0) vectors.add(c.id(), v, cd.metadata());
         }
         keywords.addAll(chunkDocs);
+        chunkIdsByDocument.putAll(newIds);
+    }
+
+    private void removeDocumentChunksLocked(String documentId) {
+        List<String> oldIds = chunkIdsByDocument.remove(documentId);
+        if (oldIds == null) return;
+        for (String chunkId : oldIds) {
+            vectors.remove(chunkId);
+            keywords.remove(chunkId);
+        }
     }
 
     /**
@@ -114,6 +138,7 @@ public final class HybridKnowledgeBase implements KnowledgeBase {
     public synchronized void clear() {
         vectors.clear();
         keywords.clear();
+        chunkIdsByDocument.clear();
     }
 
     @Override

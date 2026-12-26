@@ -4,26 +4,15 @@
 
 ## [Unreleased]
 
-### 新增（Added）
-
-- 新模块 `tela-fati-rag`（零第三方运行时依赖，仅依赖 `core`）：`EmbeddingEngine` / `VectorStore` / `Reranker` / `KnowledgeBase` SPI 与纯 Java 实现 `TextChunker`（复用 `SentenceSplitter` 切块 + overlap）、`KeywordIndex`（中文 bigram + 英文词 TF-IDF + 短语加权）、`InMemoryVectorStore`（余弦相似度，维度校验）、`HybridKnowledgeBase`（向量 + 关键词 weighted/RRF 融合、单路自动降级、可选 `Reranker`）、`WeightedReranker`、`HybridOptions`。
-- `tela-fati-local` 新增 HTTP Embedding 引擎：`OpenAiEmbeddingEngine`（OpenAI 兼容 `/v1/embeddings`，支持 `dimensions` 与批量、空文本不发请求、仅支持 float 数组并报可读错）、`OllamaEmbeddingEngine`（原生 `/api/embed`）；`ProviderEngineFactory` 新增 `EMBEDDING_ALIASES`、`embeddingTypes()` 与 `createEmbedding(ProviderSpec)`，预设覆盖 `openai-embedding`、`ollama-embedding`（`ollama-embed`）、`dashscope-embedding`（`qwen-embedding`/`aliyun-embedding`）、`volcengine-embedding`（`ark-embedding`/`doubao-embedding`）、`hunyuan-embedding`（`tencent-embedding`）。
-- 新增 `docs/rag-and-embeddings.md` 并同步 `README.md` / `docs/README.md` 导航、`docs/architecture.md` 模块表与 Mermaid（模块数 11→12）、`docs/providers-and-models.md` Embedding 章节、`CLAUDE.md` 与 `tela-fati-bom`。未加 Spring Boot starter 自动装配，不改变现有 LLM/ASR/TTS/协议默认行为。
-
-- `AsrEngine` 向后兼容新增 `default transcribe(SpeechSegment, Duration timeout, BooleanSupplier cancelled)`（默认委托旧 `transcribe(segment)`）；`OpenAiAsrEngine` 与 `DashScopeAsrEngine` 覆写为 `sendAsync` 异步请求，超时或 `cancelled=true` 时取消在途 exchange 立即中止底层 HTTP 连接并释放响应流，错误信息不泄露 `api-key`/`Authorization`。
-- 新增 `io.github.lincanyitse.telafati.asr.StreamingAsrSession` 长连接多轮流式会话接口（`push` / `endSegment` / `pushSegment` / `isOpen` / 幂等 `close`），并在 `AsrEngine` 新增 `default supportsStreamingSession()`（默认 `false`）与 `default openStreamingSession(...)`。`ParaformerWsAsrEngine`（串行多任务新 `task_id` 复用同一 WS）与 `QwenRealtimeAsrEngine`（同 session 多次 `commit` 复用同一 WS）已实现，跨句复用连接避免重复建连握手。
-
-### 变更（Changed）
-
-- `StreamingTtsEngine` Javadoc 明确 `synthesizeStream` 块粒度与首块延迟取决于底层模型（HTTP chunked 不等于模型流式）及 `Subscription.cancel()` 应尽快中止上游读取的契约（仅注释澄清，不改签名与正常路径行为）。
-- `StreamingHttpSupport.openCheckedStream` 改为 `sendAsync` 并在等待前绑定取消 closer，取消时同时取消在途请求与 `IdleTimeoutInputStream` 看门狗定时器（修复 HTTP TTS/流式调用在等响应头阶段 `cancel()` 不中止底层连接、以及看门狗定时器残留）；`QwenRealtimeTtsEngine`、`CosyVoiceWsTtsEngine` 的 `ws.abort()` closer 提前到建连前绑定。既有 `transcribe` 与 `synthesizeStream` 默认行为均不改变。
-
 ## [1.0.0-rc1] - 2026-12-24
 
-首个预发布候选。在既有自研内核之上完成稳定化：首次使用与首次 CI 会碰到的问题、跨平台构建，以及发布产物中的许可证文本。
+首个预发布候选。在既有自研内核之上完成稳定化：首次使用与首次 CI 会碰到的问题、跨平台构建，以及发布产物中的许可证文本。同时纳入可取消 ASR、长连接流式会话与 RAG 检索底座。
 
 ### 修复（Fixed）
 
+- `InMemoryVectorStore.addAll` 在空库批量写入时未推进维度，混维记录可全部入库；现先校验本批次维度，失败不留下半成品。
+- `KeywordIndex.add` / `addAll` 对同一文档 ID 只追加不覆盖，热更新会重复命中；现按 ID 覆盖。
+- `HybridKnowledgeBase.ingest` 重复写入同一文档会让关键词路膨胀、文档变短后残留旧切块；现按文档 ID 替换旧切块，Embedding 失败时保留旧索引。
 - Windows PowerShell 5.1 下 `scripts/build-native.ps1` 与 `scripts/install-sherpa-onnx.ps1` 因无 BOM 的 UTF-8 中文注释无法解析。
 - 手动 `response.create` 回复超时原逻辑先走 `cancelActiveResponse` 发 `cancelled` 导致后续 `failed` 无法发送；现回 `error`（`response_timeout`）并结算唯一的 `response.done(status="failed")`；自动回合 LLM/TTS 失败同样保证发出 `failed` 而不是误报 `completed`。
 - `AnthropicLlmEngine` `prompt=null` 在 `messages` 过滤后为空（全 system 或空文本）时立即报 `IllegalArgumentException`。
@@ -44,6 +33,8 @@
 - MQTT 匿名监听非回环地址时打印 WARN。
 - Maven 版本改为 `1.0.0-rc1`；JAR、原生 zip 与 Release 附件附带 LICENSE、NOTICE 与第三方许可证全文，Release 另附 LGPL 对应源码归档（`1.0.0-rc1` 发布附件全为普通文件，可直接 `sha256sum` 与上传）。
 - 发布文档中的 macOS runner 改为 `macos-15-intel` / `macos-15`；日常 CI 临时允许 `rewrite` 分支触发。
+- `StreamingTtsEngine` Javadoc 明确 `synthesizeStream` 块粒度与首块延迟取决于底层模型（HTTP chunked 不等于模型流式）及 `Subscription.cancel()` 应尽快中止上游读取的契约（仅注释澄清，不改签名与正常路径行为）。
+- `StreamingHttpSupport.openCheckedStream` 改为 `sendAsync` 并在等待前绑定取消 closer，取消时同时取消在途请求与 `IdleTimeoutInputStream` 看门狗定时器（修复 HTTP TTS/流式调用在等响应头阶段 `cancel()` 不中止底层连接、以及看门狗定时器残留）；`QwenRealtimeTtsEngine`、`CosyVoiceWsTtsEngine` 的 `ws.abort()` closer 提前到建连前绑定。既有 `transcribe` 与 `synthesizeStream` 默认行为均不改变。
 
 ### 已知限制（rc1）
 
@@ -63,6 +54,11 @@
 - **LLM 工具调用与多模态透传（`OpenAiLlmEngine` + `core`）**：新增 `EventType.TOOL_CALL` 与 `ToolCallEvent`（不实现 `TextEvent`）；`OpenAiLlmEngine` 支持 `options.tools`/`tool_choice` 顶层透传（受 `mergeExtraOption` 保护不被 `extraBody` 覆盖）、聚合流式 `delta.tool_calls` 在 `LlmDoneEvent` 前按 index 发出完整 `ToolCallEvent`（`finishReason` 透传 `tool_calls`）、`options.images` 多模态图片组装（URL / data URI / 本地路径 / byte[]）、多模态历史与 `role:"tool"`/`tool_calls` 透传，以及 `prompt=null` 纯 `messages` 续轮。`TelaFatiPipeline` 新增 `speakEvents` 复用分句合成并透传非文本事件，`ChatSession` 新增带 `extraOptions` 的 `chatStream` 重载。
 - **Native 全平台分发产物与 CI 6 平台原生构建**：`tela-fati-codec/pom.xml` 新增默认关闭的 `-Pnative-classifiers` profile（隔离 staging 目录，不影响默认仅含当前平台的主 jar），配合 `scripts/package-native-classifiers.sh` 一键产出并 `jar tf` 自检 6 个平台 classifier 完整 codec jar 与 `all` uber-native jar（可用 `--install` 装入本地仓库按 `<classifier>` 坐标引用，`NativeAudio` 零改动）；`release.yml` 扩展为 6 个原生架构 runner（含 `ubuntu-24.04-arm`、`windows-11-arm` MSVC `-Arch ARM64`）原生编译运行 `test_ta`，发布前做隔离 JVM 真实 native 加载与 fat jar 运行冒烟。
 - 新增主题页 [docs/mqtt-and-xiaozhi-transports.md](docs/mqtt-and-xiaozhi-transports.md) 并同步全部文档导航与规范。
+- 新模块 `tela-fati-rag`（零第三方运行时依赖，仅依赖 `core`）：`EmbeddingEngine` / `VectorStore` / `Reranker` / `KnowledgeBase` SPI 与纯 Java 实现 `TextChunker`（复用 `SentenceSplitter` 切块 + overlap）、`KeywordIndex`（中文 bigram + 英文词 TF-IDF + 短语加权）、`InMemoryVectorStore`（余弦相似度，维度校验）、`HybridKnowledgeBase`（向量 + 关键词 weighted/RRF 融合、单路自动降级、可选 `Reranker`）、`WeightedReranker`、`HybridOptions`。
+- `tela-fati-local` 新增 HTTP Embedding 引擎：`OpenAiEmbeddingEngine`（OpenAI 兼容 `/v1/embeddings`，支持 `dimensions` 与批量、空文本不发请求、仅支持 float 数组并报可读错）、`OllamaEmbeddingEngine`（原生 `/api/embed`）；`ProviderEngineFactory` 新增 `EMBEDDING_ALIASES`、`embeddingTypes()` 与 `createEmbedding(ProviderSpec)`，预设覆盖 `openai-embedding`、`ollama-embedding`（`ollama-embed`）、`dashscope-embedding`（`qwen-embedding`/`aliyun-embedding`）、`volcengine-embedding`（`ark-embedding`/`doubao-embedding`）、`hunyuan-embedding`（`tencent-embedding`）。
+- 新增 `docs/rag-and-embeddings.md` 并同步 `README.md` / `docs/README.md` 导航、`docs/architecture.md` 模块表与 Mermaid（模块数 11→12）、`docs/providers-and-models.md` Embedding 章节、`CLAUDE.md` 与 `tela-fati-bom`。未加 Spring Boot starter 自动装配，不改变现有 LLM/ASR/TTS/协议默认行为。
+- `AsrEngine` 向后兼容新增 `default transcribe(SpeechSegment, Duration timeout, BooleanSupplier cancelled)`（默认委托旧 `transcribe(segment)`）；`OpenAiAsrEngine` 与 `DashScopeAsrEngine` 覆写为 `sendAsync` 异步请求，超时或 `cancelled=true` 时取消在途 exchange 立即中止底层 HTTP 连接并释放响应流，错误信息不泄露 `api-key`/`Authorization`。
+- 新增 `io.github.lincanyitse.telafati.asr.StreamingAsrSession` 长连接多轮流式会话接口（`push` / `endSegment` / `pushSegment` / `isOpen` / 幂等 `close`），并在 `AsrEngine` 新增 `default supportsStreamingSession()`（默认 `false`）与 `default openStreamingSession(...)`。`ParaformerWsAsrEngine`（串行多任务新 `task_id` 复用同一 WS）与 `QwenRealtimeAsrEngine`（同 session 多次 `commit` 复用同一 WS）已实现，跨句复用连接避免重复建连握手。
 
 - **多供应商 Map 注册表 `tela.fati.providers`**：在 `tela.fati.providers.<name>` 用松散参数 Map（`type` 或 `preset` 指定协议类型/预设别名）声明任意多个供应商，再把 `tela.fati.llm.provider` / `asr.provider` / `tts.provider` 填成该注册名即可自动装配，新增供应商无需改动 `TelaFatiProperties` 字段；原有 `ollama`/`openai`/`edge`/`local`/`streaming`/`offline` 强类型配置 100% 向后兼容。
   - 新增 `core` 零依赖工具 `ProviderSpec`：键名忽略 `-`、`_`、`.` 与大小写归一化（`base-url`/`baseUrl`/`base_url` 等价），支持 `getInt`/`getDouble`/`getBoolean`/`getMap` 与 `requireString` 中文报错。

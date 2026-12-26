@@ -86,4 +86,17 @@ class InMemoryVectorStoreTest {
                         new VectorRecord("b", new float[] {0, 1}, Map.of())));
         assertEquals(2, store.size());
     }
+
+    @Test
+    void addAllRejectsMixedDimensionsOnEmptyStore() {
+        InMemoryVectorStore store = new InMemoryVectorStore();
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        store.addAll(
+                                List.of(
+                                        new VectorRecord("a", new float[] {1, 0}, Map.of()),
+                                        new VectorRecord("b", new float[] {1, 0, 0}, Map.of()))));
+        assertEquals(0, store.size(), "维度不一致的批量写入不得留下半成品记录");
+    }
 }
