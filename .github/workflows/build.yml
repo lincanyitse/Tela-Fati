@@ -2,9 +2,9 @@ name: build
 
 on:
   push:
-    branches: [ main, rewrite ]
+    branches: [ main ]
   pull_request:
-    branches: [ main, rewrite ]
+    branches: [ main ]
   workflow_dispatch:
 
 permissions:

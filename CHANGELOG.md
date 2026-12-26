@@ -32,7 +32,7 @@
 - `NativeAudio` JAR 解压缓存目录加入原生库内容哈希。
 - MQTT 匿名监听非回环地址时打印 WARN。
 - Maven 版本改为 `1.0.0-rc1`；JAR、原生 zip 与 Release 附件附带 LICENSE、NOTICE 与第三方许可证全文，Release 另附 LGPL 对应源码归档（`1.0.0-rc1` 发布附件全为普通文件，可直接 `sha256sum` 与上传）。
-- 发布文档中的 macOS runner 改为 `macos-15-intel` / `macos-15`；日常 CI 临时允许 `rewrite` 分支触发。
+- 发布文档中的 macOS runner 改为 `macos-15-intel` / `macos-15`。
 - `StreamingTtsEngine` Javadoc 明确 `synthesizeStream` 块粒度与首块延迟取决于底层模型（HTTP chunked 不等于模型流式）及 `Subscription.cancel()` 应尽快中止上游读取的契约（仅注释澄清，不改签名与正常路径行为）。
 - `StreamingHttpSupport.openCheckedStream` 改为 `sendAsync` 并在等待前绑定取消 closer，取消时同时取消在途请求与 `IdleTimeoutInputStream` 看门狗定时器（修复 HTTP TTS/流式调用在等响应头阶段 `cancel()` 不中止底层连接、以及看门狗定时器残留）；`QwenRealtimeTtsEngine`、`CosyVoiceWsTtsEngine` 的 `ws.abort()` closer 提前到建连前绑定。既有 `transcribe` 与 `synthesizeStream` 默认行为均不改变。
 
